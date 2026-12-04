@@ -12,6 +12,7 @@ from typing import IO, Any
 from .gcpt import GCPT
 from .types import EmuConfig, FreeCoreInfo, PendingTask
 from .tracker import Tracker
+from .utils import format_duration
 
 GET_FREE_CORE_SCRIPT_PATH = Path(__file__).parent / "get_free_cores.py"
 with GET_FREE_CORE_SCRIPT_PATH.open("r", encoding="utf-8") as f:
@@ -257,6 +258,7 @@ class Server:
                 task.proc.stdin.close()
 
             # process finished, check result and call .wait() to cleanup
+            elapsed = format_duration(task.elapsed)
             if result != 0:
                 stdout = self.__read_output(
                     "stdout", task.proc.stdout, path=task.stdout_path
@@ -270,7 +272,7 @@ class Server:
                     task.name,
                     task.proc.returncode,
                     self.hostname,
-                    time.strftime("%Hh %Mm %Ss", time.gmtime(task.elapsed)),
+                    elapsed,
                     (
                         self.__log_str(shlex.join(task.command))
                         if task.command
@@ -285,7 +287,7 @@ class Server:
                     "%s succeeded \ton %s \tin %s",
                     task.name,
                     self.hostname,
-                    time.strftime("%Hh %Mm %Ss", time.gmtime(task.elapsed)),
+                    elapsed,
                 )
                 success.append(task)
             task.proc.wait()
@@ -557,8 +559,8 @@ class Server:
                 self.run(["rmdir", shlex.quote(str(lock_path))])
         else:
             # Another process is copying; wait until path exists or lock disappears
-            deadline = time.time() + 300  # 5 minutes timeout
-            while time.time() < deadline:
+            deadline = time.monotonic() + 300  # 5 minutes timeout
+            while time.monotonic() < deadline:
                 cr = self.run(
                     [
                         "test",
