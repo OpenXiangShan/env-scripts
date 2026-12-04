@@ -559,8 +559,8 @@ class Server:
                 self.run(["rmdir", shlex.quote(str(lock_path))])
         else:
             # Another process is copying; wait until path exists or lock disappears
-            deadline = time.time() + 300  # 5 minutes timeout
-            while time.time() < deadline:
+            deadline = time.monotonic() + 300  # 5 minutes timeout
+            while time.monotonic() < deadline:
                 cr = self.run(
                     [
                         "test",
