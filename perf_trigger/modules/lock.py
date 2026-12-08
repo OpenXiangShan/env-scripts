@@ -36,22 +36,29 @@ class Heartbeat(Lock):
         self.thread = None
         self.stop_event = threading.Event()
         self.lock_owned = False
+        self._observed_lock: tuple[int, int, int | None] | None = None
+        self._observed_at = 0.0
         # If lock dir exists but heartbeat file is not yet written, treat as alive briefly.
         self.acquire_grace = max(1.0, float(interval))
 
+    def __lock_state(self) -> tuple[int, int, int | None]:
+        lock = self.lock_path.stat()
+        try:
+            heartbeat_mtime = self.heartbeat_path.stat().st_mtime_ns
+        except FileNotFoundError:
+            heartbeat_mtime = None
+        return lock.st_ino, lock.st_ctime_ns, heartbeat_mtime
+
     def __is_alive(self) -> bool:
-        # check the write timestamp of the heartbeat file
-        curr = time.time()
-        if self.heartbeat_path.exists():
-            last = self.heartbeat_path.stat().st_mtime
-            return curr - last < 2 * self.interval
-
-        # Grace window: lock dir may be freshly acquired before heartbeat is written.
-        if self.lock_path.exists():
-            lock_last = self.lock_path.stat().st_mtime
-            return curr - lock_last < self.acquire_grace
-
-        return False
+        state = self.__lock_state()
+        _, _, heartbeat_mtime = state
+        now = time.monotonic()
+        # File timestamps identify updates. Age is measured by the observing process.
+        if state != self._observed_lock:
+            self._observed_lock = state
+            self._observed_at = now
+        timeout = 2 * self.interval if heartbeat_mtime is not None else self.acquire_grace
+        return now - self._observed_at < timeout
 
     def __heartbeat(self) -> None:
         try:
@@ -96,12 +103,15 @@ class Heartbeat(Lock):
                 self.__heartbeat()
                 self.__start()
                 self.lock_owned = True
+                self._observed_lock = None
                 return True
             except FileExistsError:
-                if self.__is_alive():
-                    return False
-                # The old owner appears stale; try to reclaim lock and retry.
                 try:
+                    if self.__is_alive():
+                        return False
+                    # Recheck the old owner's state before reclaiming the lock.
+                    if self.__lock_state() != self._observed_lock:
+                        continue
                     self.lock_path.rmdir()
                 except (
                     FileNotFoundError
@@ -109,6 +119,7 @@ class Heartbeat(Lock):
                     pass
                 except OSError:  # Cannot safely reclaim the lock.
                     return False
+                self._observed_lock = None
                 # Loop will retry acquiring the lock.
 
     def release(self) -> None:

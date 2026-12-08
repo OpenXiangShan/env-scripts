@@ -63,7 +63,7 @@ class PendingTask:
     proc: subprocess.Popen
     name: str
     free: FreeCoreInfo
-    started: float = field(default_factory=time.time)
+    started: float = field(default_factory=time.monotonic)
     command: tuple[str, ...] = ()
     stdout_path: Path | None = None
     stderr_path: Path | None = None
@@ -72,4 +72,4 @@ class PendingTask:
 
     @property
     def elapsed(self) -> float:
-        return time.time() - self.started
+        return time.monotonic() - self.started
