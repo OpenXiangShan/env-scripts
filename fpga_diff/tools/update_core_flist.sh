@@ -131,6 +131,7 @@ generate_uvhs_filelist() {
     if [[ $hostif == GBUS && -d $fpga_diff_dir/uvhs/common ]]; then
       find "$fpga_diff_dir/uvhs/common" -type f \
         \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
+        ! -name 'uvhs_gbus_c2h_window.svh' \
         -print | LC_ALL=C sort
     fi
     if [[ -d $work_dir/rtl/stubs ]]; then
@@ -159,11 +160,14 @@ generate_uvhs_filelist() {
   esac
   if [[ $hostif == GBUS ]]; then
     required_modules+=(
+      ParallelZ16
+      payload_16x256
       uvhs_async_fifo
       uvhs_axilite_cdc_bridge
-      uvhs_axis_async_fifo
+      uvhs_gbus_axi_read_router
       uvhs_gbus_axi_to_axis
-      uvhs_gbus_c2h_fifo
+      uvhs_gbus_axi_write_guard
+      uvhs_gbus_c2h_dma
       uvhs_gbus_host_wrapper
       uvhs_generalbd_axilite_bridge
     )
