@@ -272,9 +272,14 @@ proc uvhs_query_default_clock_frequency {clock} {
     return [lindex $frequencies 0]
 }
 
-proc uvhs_query_clock_names {} {
+proc uvhs_query_clock_names {{default_only 0}} {
     set names {}
-    foreach line [split [query -clock -tclobj] "\n"] {
+    if {$default_only} {
+        set output [query -clock -default -tclobj]
+    } else {
+        set output [query -clock -tclobj]
+    }
+    foreach line [split $output "\n"] {
         set fields [regexp -all -inline {\S+} $line]
         if {[llength $fields] >= 6 &&
             [string is double -strict [lindex $fields 3]]} {
@@ -282,6 +287,30 @@ proc uvhs_query_clock_names {} {
         }
     }
     return [lsort -unique $names]
+}
+
+proc uvhs_clock_exists {clock} {
+    set parsed_any 0
+    set last_error ""
+    foreach default_only {1 0} {
+        if {[catch {uvhs_query_clock_names $default_only} names]} {
+            set last_error $names
+            continue
+        }
+        if {[llength $names] > 0} {
+            set parsed_any 1
+            if {[lsearch -exact $names $clock] >= 0} {
+                return 1
+            }
+        }
+    }
+    if {!$parsed_any} {
+        if {$last_error ne ""} {
+            error "failed to query UVHS clock table while checking $clock: $last_error"
+        }
+        error "UVHS clock table query returned no parseable clocks while checking $clock"
+    }
+    return 0
 }
 
 proc uvhs_query_capture_rows {} {
@@ -344,6 +373,10 @@ proc uvhs_query_gated_clocks {} {
 }
 
 proc uvhs_configure_tmclk_from_cpu {{cpu_frequency ""}} {
+    if {![uvhs_clock_exists clk8_p]} {
+        puts "INFO: clk8_p is not present in this runtime DB; skipping TMCLK scaling"
+        return
+    }
     # Keep the CPU-to-TMCLK relationship stable across sign-off frequencies.
     # The environment variable remains available for controlled experiments,
     # while the normal Make/runtime path supplies the fixed 50:1 default.

@@ -28,11 +28,18 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
 proc fpga_diff_set_async_clock_groups {} {
     set groups [list]
     foreach clock {TMCLK ddr_ref_clk CPU_CLK_IN UART_CLK_IN jtag_vclk} {
-        lappend groups -group [get_clocks -include_generated_clocks $clock]
+        set clks [get_clocks -quiet -include_generated_clocks $clock]
+        if {[llength $clks]} {
+            lappend groups -group $clks
+        }
     }
     set pcie_clocks [concat \
-        [get_clocks -include_generated_clocks pcie_ep_refclk] \
+        [get_clocks -quiet -include_generated_clocks pcie_ep_refclk] \
         [get_clocks -quiet XDMA_AXI_ACLK]]
-    lappend groups -group [lsort -unique $pcie_clocks]
-    set_clock_groups -asynchronous {*}$groups
+    if {[llength $pcie_clocks]} {
+        lappend groups -group [lsort -unique $pcie_clocks]
+    }
+    if {[llength $groups] >= 4} {
+        set_clock_groups -asynchronous {*}$groups
+    }
 }
