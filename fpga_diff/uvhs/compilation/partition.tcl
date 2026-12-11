@@ -81,17 +81,18 @@ set uvhs_host_path_names {
 if {$uvhs_hostif eq "XDMA"} {
     lappend uvhs_host_path_names core_def/xdma_ep_i
 } elseif {$uvhs_hostif eq "GBUS"} {
-    # Keep the protected GBus endpoints, AXI-stream H2C converter, C2H SRAM
-    # staging FIFO, and host-to-CPU AXIS CDC together with the CPU host path
-    # on F2.  GBus occupies DifftestMemCtrl's existing stream engine, so the
-    # converter and CDC stay on F2 with memCtrl.
+    # Keep the protected GBus endpoints, AXI3 read router, write guard,
+    # AXI-stream H2C converter, and GBS2 dual-slot C2H engine together with
+    # the CPU host path on F2.  HostEndpoint and DifftestMemCtrl already cross
+    # into difftest_pcie_clock (gbus_host_clk) internally.
     set uvhs_gbus_host_path_names {\
         core_def/U_GBUS_HOST/U_GBUS_CONFIG_BRIDGE \
         core_def/U_GBUS_HOST/U_GBUS_GENERALBD \
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS \
-        core_def/U_GBUS_HOST/U_GBUS_H2C_AXIS \
-        core_def/U_GBUS_HOST/U_GBUS_H2C_CDC \
-        core_def/U_GBUS_HOST/U_GBUS_C2H_FIFO}
+        core_def/U_GBUS_HOST/U_GBUS_C2H_READ_ROUTER \
+        core_def/U_GBUS_HOST/U_GBUS_C2H_DMA \
+        core_def/U_GBUS_HOST/U_GBUS_WRITE_GUARD \
+        core_def/U_GBUS_HOST/U_GBUS_H2C_AXIS}
     set uvhs_host_path_names \
         [concat $uvhs_host_path_names $uvhs_gbus_host_path_names]
 } else {
@@ -223,6 +224,26 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
     error "expected at most one XiangShan top cell, got [llength $uvhs_xiangshan_cell]"
 } else {
     puts "INFO: skip XiangShan partition constraints for this CPU"
+    if {$uvhs_hostif eq "GBUS"} {
+        set uvhs_gbus_host_cells {}
+        set uvhs_missing_gbus_host_cells {}
+        foreach uvhs_gbus_host_path_name $uvhs_gbus_host_path_names {
+            set uvhs_gbus_host_path_cell \
+                [get_cells -quiet $uvhs_gbus_host_path_name]
+            if {[llength $uvhs_gbus_host_path_cell] != 1} {
+                lappend uvhs_missing_gbus_host_cells \
+                    $uvhs_gbus_host_path_name
+            } else {
+                lappend uvhs_gbus_host_cells \
+                    [lindex $uvhs_gbus_host_path_cell 0]
+            }
+        }
+        if {[llength $uvhs_missing_gbus_host_cells]} {
+            error "missing required GBus F2 cells: $uvhs_missing_gbus_host_cells"
+        }
+        create_fpga -name b0.f2 -cells $uvhs_gbus_host_cells
+        puts "INFO: constrain GBus host path to b0.f2: $uvhs_gbus_host_cells"
+    }
 }
 create_fpga -name b0.f0 -cells $uvhs_f0_cells
 set uvhs_ddr_connector b0.F0_FMC0
@@ -273,7 +294,7 @@ unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
     uvhs_config_path_names uvhs_config_path_cells \
     uvhs_host_path_names uvhs_host_path_cells \
     uvhs_gbus_host_path_names uvhs_gbus_host_path_name \
-    uvhs_gbus_host_path_cell uvhs_missing_gbus_host_cells \
+    uvhs_gbus_host_path_cell uvhs_gbus_host_cells uvhs_missing_gbus_host_cells \
     uvhs_hostif \
     uvhs_nocmisc_path uvhs_nocmisc_prefix uvhs_nocmisc_f0_anchors \
     uvhs_nocmisc_f2_children uvhs_nocmisc_direct_cells \

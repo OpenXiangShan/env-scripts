@@ -2,9 +2,11 @@ Core RTL to FPGA Steps
 ======================
 
 XDMA remains the default DiffTest host interface. For the optional UVHS GBus
-path, see [the SRAM C2H interface and build flow](uvhs/README.md).
-`DIFFTEST_HOSTIF=GBUS` keeps DiffTest output in the GBS1 on-chip SRAM window
-and feeds workload H2C through the existing DifftestMemCtrl AXI-stream engine.
+path, see [the GBS2 dual-slot C2H interface and build flow](uvhs/README.md).
+`DIFFTEST_HOSTIF=GBUS` packs DiffTest output into the GBS2 on-chip dual-slot RAM
+DMA window (requesting URAM via `ram_style = "ultra"`; actual mapping follows
+synthesis utilization) and feeds workload H2C through the existing DifftestMemCtrl
+AXI-stream engine.
 The two interfaces are compile-time exclusive: RTL uses
 `` `ifdef DIFFTEST_HOST_GBUS `` / `` `elsif DIFFTEST_HOST_XDMA `` / `` `endif ``.
 `Makefile` maps `DIFFTEST_HOSTIF` to one of those defines

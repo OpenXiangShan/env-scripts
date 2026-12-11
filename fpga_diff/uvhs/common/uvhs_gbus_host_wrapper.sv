@@ -2,46 +2,45 @@
 `include "DifftestMacros.svh"
 `endif
 
-// GBus DiffTest host wrapper.
+`include "uvhs_gbus_c2h_window.svh"
+
+// GBus DiffTest host wrapper (GBS2 dual-slot C2H + AXI3-to-AXIS H2C).
 //
-// This is the GBus host interface extracted from core_def so the shared core
-// keeps a single DiffTest host instance.  XDMA and GBus remain compile-time
-// exclusive and are distinguished only by DIFFTEST_HOST_GBUS /
-// DIFFTEST_HOST_XDMA; nothing here is CPU-family specific.
+// This is the GBus host interface instantiated by core_def when
+// DIFFTEST_HOST_GBUS is defined; XDMA and GBus remain compile-time exclusive.
 //
-// The GBus C2H stream is parked in on-chip SRAM and drained through the GBS1
-// register window.  H2C converts GeneralBus AXI3 writes into the existing
-// DifftestMemCtrl AXI-stream engine.  The generated dma_core_* slave stays idle
-// in core_def, so the two hostifs remain exclusive owners of their inbound
-// masters.
+// Clock domains:
+//   - SimTop's HostEndpoint (C2H) and DifftestMemCtrl (H2C) already cross
+//     internally between the CPU/ref clock and difftest_pcie_clock, which
+//     core_def drives with gbus_host_clk.  Both AXIS interfaces entering and
+//     leaving this wrapper are therefore already synchronous to gbus_host_clk.
+//   - XDMAConfigBar runs on sys_clk_i (ref_clk_i), so GeneralBD AXI-Lite
+//     crosses gbus_host_clk <-> sys_clk_i via uvhs_axilite_cdc_bridge.
 module uvhs_gbus_host_wrapper (
     input  wire        sys_clk_i,
     input  wire        sys_rstn,
     // Always-running GBus host clock (dev_clk_i / clk6_p) and its reset.
     input  wire        gbus_host_clk,
     input  wire        rstn_sw4,
-    // Gated CPU clock domain used by the C2H staging FIFO and the H2C CDC.
-    input  wire        inter_soc_clk,
-    input  wire        inter_soc_sync_rstn,
-    // Host startup state from the shared core startup synchronizer.
+    // Host startup state from the shared core startup synchronizer (gbus_host_clk).
     input  wire        cpu_rstn_pcie,
     input  wire        difftest_stream_enable_pcie,
 
-    // DiffTest C2H stream from the generated SimTop sender.
+    // DiffTest C2H stream from SimTop HostEndpoint (gbus_host_clk domain).
     input  wire        difftest_to_host_axis_tvalid_io,
     input  wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] difftest_to_host_axis_tdata,
     input  wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_to_host_axis_tkeep,
     input  wire        difftest_to_host_axis_tlast,
     output wire        difftest_to_host_axis_tready_io,
 
-    // DiffTest H2C stream into the generated SimTop receiver.
+    // DiffTest H2C stream into SimTop DifftestMemCtrl (gbus_host_clk domain).
     input  wire        difftest_from_host_axis_tready,
     output wire        difftest_from_host_axis_tvalid,
     output wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] difftest_from_host_axis_tdata,
     output wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_from_host_axis_tkeep,
     output wire        difftest_from_host_axis_tlast,
 
-    // DiffTest configuration AXI-Lite into the generated SimTop config slave.
+    // DiffTest configuration AXI-Lite into SimTop XDMAConfigBar (sys_clk_i domain).
     output wire [31:0] difftest_cfg_axilite_awaddr,
     output wire        difftest_cfg_axilite_awvalid,
     input  wire        difftest_cfg_axilite_awready,
@@ -61,8 +60,7 @@ module uvhs_gbus_host_wrapper (
     output wire        difftest_cfg_axilite_rready
 );
 
-  // Host-clock AXI-Lite emitted by the GeneralBD register bridge.  It carries
-  // the DiffTest configuration BAR and crosses to sys_clk_i before SimTop.
+  // Host-clock AXI-Lite emitted by the GeneralBD register bridge.
   wire [31:0] XDMA_AXI_LITE_awaddr;
   wire [2:0]  XDMA_AXI_LITE_awprot;
   wire        XDMA_AXI_LITE_awvalid;
@@ -91,76 +89,232 @@ module uvhs_gbus_host_wrapper (
   wire [15:0] gbus_cfg_rd_addr;
   wire [31:0] gbus_cfg_rdata;
   wire gbus_cfg_rdata_vld;
-  wire [15:0] gbus_cfg_local_wr_addr;
-  wire [15:0] gbus_cfg_local_rd_addr;
+  wire gbus_cfg_wr_in_window = (gbus_cfg_wr_addr >= 16'h1000);
+  wire gbus_cfg_rd_in_window = (gbus_cfg_rd_addr >= 16'h1000);
+  wire [15:0] gbus_cfg_local_wr_addr = gbus_cfg_wr_addr - 16'h1000;
+  wire [15:0] gbus_cfg_local_rd_addr = gbus_cfg_rd_addr - 16'h1000;
   wire [31:0] gbus_c2h_cfg_rdata;
   wire gbus_c2h_cfg_rdata_vld;
   wire [31:0] gbus_axil_cfg_rdata;
   wire gbus_axil_cfg_rdata_vld;
-  wire [7:0] gbus_axi_awid;
-  wire [31:0] gbus_axi_awaddr;
-  wire [3:0] gbus_axi_awlen;
-  wire [2:0] gbus_axi_awsize;
-  wire [1:0] gbus_axi_awburst, gbus_axi_awlock;
-  wire [3:0] gbus_axi_awcache, gbus_axi_awqos;
-  wire [2:0] gbus_axi_awprot;
-  wire gbus_axi_awvalid, gbus_axi_awready;
-  wire [7:0] gbus_axi_wid;
-  wire [255:0] gbus_axi_wdata;
-  wire [31:0] gbus_axi_wstrb;
-  wire gbus_axi_wlast, gbus_axi_wvalid, gbus_axi_wready;
-  wire [7:0] gbus_axi_bid;
-  wire [1:0] gbus_axi_bresp;
-  wire gbus_axi_bvalid, gbus_axi_bready;
-  wire [7:0] gbus_axi_arid;
-  wire [31:0] gbus_axi_araddr;
-  wire [3:0] gbus_axi_arlen;
-  wire [2:0] gbus_axi_arsize;
-  wire [1:0] gbus_axi_arburst, gbus_axi_arlock;
-  wire [3:0] gbus_axi_arcache, gbus_axi_arqos;
-  wire [2:0] gbus_axi_arprot;
-  wire gbus_axi_arvalid, gbus_axi_arready;
-  wire [7:0] gbus_axi_rid;
-  wire [255:0] gbus_axi_rdata;
-  wire [1:0] gbus_axi_rresp;
-  wire gbus_axi_rlast, gbus_axi_rvalid, gbus_axi_rready;
 
-  wire gbus_c2h_sready;
-  wire gbus_h2c_axis_tvalid;
-  wire gbus_h2c_axis_tready;
-  wire gbus_h2c_axis_tlast;
-  wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] gbus_h2c_axis_tdata;
-  wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] gbus_h2c_axis_tkeep;
+  // GeneralBus AXI3 port-0 master signals.
+  wire [7:0]   gbus_axi_awid;
+  wire [31:0]  gbus_axi_awaddr;
+  wire [3:0]   gbus_axi_awlen;
+  wire [2:0]   gbus_axi_awsize;
+  wire [1:0]   gbus_axi_awburst, gbus_axi_awlock;
+  wire [3:0]   gbus_axi_awcache, gbus_axi_awqos;
+  wire [2:0]   gbus_axi_awprot;
+  wire         gbus_axi_awvalid, gbus_axi_awready;
+  wire [7:0]   gbus_axi_wid;
+  wire [255:0] gbus_axi_wdata;
+  wire [31:0]  gbus_axi_wstrb;
+  wire         gbus_axi_wlast, gbus_axi_wvalid, gbus_axi_wready;
+  wire [7:0]   gbus_axi_bid;
+  wire [1:0]   gbus_axi_bresp;
+  wire         gbus_axi_bvalid, gbus_axi_bready;
+  wire [7:0]   gbus_axi_arid;
+  wire [31:0]  gbus_axi_araddr;
+  wire [3:0]   gbus_axi_arlen;
+  wire [2:0]   gbus_axi_arsize;
+  wire [1:0]   gbus_axi_arburst, gbus_axi_arlock;
+  wire [3:0]   gbus_axi_arcache, gbus_axi_arqos;
+  wire [2:0]   gbus_axi_arprot;
+  wire         gbus_axi_arvalid, gbus_axi_arready;
+  wire [7:0]   gbus_axi_rid;
+  wire [255:0] gbus_axi_rdata;
+  wire [1:0]   gbus_axi_rresp;
+  wire         gbus_axi_rlast, gbus_axi_rvalid, gbus_axi_rready;
+
+  // Routed AXI3 read channels (local C2H slot aperture vs write-only H2C sink).
+  wire [7:0]   gbus_local_arid, gbus_local_rid;
+  wire [31:0]  gbus_local_araddr;
+  wire [3:0]   gbus_local_arlen;
+  wire [2:0]   gbus_local_arsize;
+  wire [1:0]   gbus_local_arburst, gbus_local_rresp;
+  wire         gbus_local_arvalid, gbus_local_arready;
+  wire         gbus_local_rlast, gbus_local_rvalid, gbus_local_rready;
+  wire [255:0] gbus_local_rdata;
+
+  wire [7:0]   gbus_routed_arid, gbus_routed_rid;
+  wire [31:0]  gbus_routed_araddr;
+  wire [3:0]   gbus_routed_arlen, gbus_routed_arcache, gbus_routed_arqos;
+  wire [2:0]   gbus_routed_arsize, gbus_routed_arprot;
+  wire [1:0]   gbus_routed_arburst, gbus_routed_arlock, gbus_routed_rresp;
+  wire         gbus_routed_arvalid, gbus_routed_arready;
+  wire         gbus_routed_rlast, gbus_routed_rvalid, gbus_routed_rready;
+  wire [255:0] gbus_routed_rdata;
+
+  // Guarded AXI3 write channel into the H2C AXIS converter.
+  wire [7:0]   gbus_guard_awid, gbus_guard_wid, gbus_guard_bid;
+  wire [31:0]  gbus_guard_awaddr, gbus_guard_wstrb;
+  wire [3:0]   gbus_guard_awlen, gbus_guard_awcache, gbus_guard_awqos;
+  wire [2:0]   gbus_guard_awsize, gbus_guard_awprot;
+  wire [1:0]   gbus_guard_awburst, gbus_guard_awlock, gbus_guard_bresp;
+  wire         gbus_guard_awvalid, gbus_guard_awready;
+  wire         gbus_guard_wlast, gbus_guard_wvalid, gbus_guard_wready;
+  wire         gbus_guard_bvalid, gbus_guard_bready;
+  wire [255:0] gbus_guard_wdata;
+
+  wire         gbus_c2h_sready;
   wire [255:0] gbus_sysbus_to_generalbus;
   wire [255:0] gbus_sysbus_to_generalbd;
 
   assign difftest_to_host_axis_tready_io = gbus_c2h_sready;
-  assign gbus_cfg_local_wr_addr = gbus_cfg_wr_addr - 16'h1000;
-  assign gbus_cfg_local_rd_addr = gbus_cfg_rd_addr - 16'h1000;
 
-  wire gbus_c2h_cfg_wr_en =
-      gbus_cfg_wr_en && (gbus_cfg_local_wr_addr >= 16'h1200) && (gbus_cfg_local_wr_addr <= 16'h1208);
-  wire gbus_c2h_cfg_rd_en =
-      gbus_cfg_rd_en &&
-      (((gbus_cfg_local_rd_addr >= 16'h1200) && (gbus_cfg_local_rd_addr <= 16'h1208)) ||
-       ((gbus_cfg_local_rd_addr >= 16'h2000) && (gbus_cfg_local_rd_addr <= 16'h2ffc)));
-  wire gbus_axil_cfg_wr_en = gbus_cfg_wr_en && (gbus_cfg_local_wr_addr <= 16'h0030);
-  wire gbus_axil_cfg_rd_en = gbus_cfg_rd_en && (gbus_cfg_local_rd_addr <= 16'h0030);
+  // GeneralBD local address decode (window starts at 0x1000).
+  // XDMAConfigBar exposes 16 registers: 0x0000..0x003c (through HOST_IO_ILA_SIZE).
+  wire gbus_c2h_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
+      ((gbus_cfg_local_wr_addr == 16'h1204) ||
+       (gbus_cfg_local_wr_addr == 16'h1238) ||
+       (gbus_cfg_local_wr_addr == 16'h123c));
+  wire gbus_c2h_cfg_rd_en = gbus_cfg_rd_en && gbus_cfg_rd_in_window &&
+      (gbus_cfg_local_rd_addr[1:0] == 2'b00) &&
+      (gbus_cfg_local_rd_addr >= `UVHS_C2H_CFG_FIRST) &&
+      (gbus_cfg_local_rd_addr <= `UVHS_C2H_CFG_LAST);
+  wire gbus_axil_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
+      (gbus_cfg_local_wr_addr[1:0] == 2'b00) &&
+      (gbus_cfg_local_wr_addr <= 16'h003c);
+  wire gbus_axil_cfg_rd_en = gbus_cfg_rd_en && gbus_cfg_rd_in_window &&
+      (gbus_cfg_local_rd_addr[1:0] == 2'b00) &&
+      (gbus_cfg_local_rd_addr <= 16'h003c);
 
-  uvhs_gbus_c2h_fifo #(
-      .AXIS_DATA_WIDTH(`CONFIG_DIFFTEST_HOST_AXIS_WIDTH)
-  ) U_GBUS_C2H_FIFO (
-    .s_clk(inter_soc_clk), .s_rstn(inter_soc_sync_rstn),
+  uvhs_gbus_axi_read_router U_GBUS_C2H_READ_ROUTER (
     .clk(gbus_host_clk), .rstn(rstn_sw4),
-    .stream_rstn(difftest_c2h_rstn),
+    .s_arid(gbus_axi_arid), .s_araddr(gbus_axi_araddr), .s_arlen(gbus_axi_arlen),
+    .s_arsize(gbus_axi_arsize), .s_arburst(gbus_axi_arburst), .s_arlock(gbus_axi_arlock),
+    .s_arcache(gbus_axi_arcache), .s_arprot(gbus_axi_arprot), .s_arqos(gbus_axi_arqos),
+    .s_arvalid(gbus_axi_arvalid), .s_arready(gbus_axi_arready),
+    .s_rid(gbus_axi_rid), .s_rdata(gbus_axi_rdata), .s_rresp(gbus_axi_rresp),
+    .s_rlast(gbus_axi_rlast), .s_rvalid(gbus_axi_rvalid), .s_rready(gbus_axi_rready),
+    .c_arid(gbus_local_arid), .c_araddr(gbus_local_araddr), .c_arlen(gbus_local_arlen),
+    .c_arsize(gbus_local_arsize), .c_arburst(gbus_local_arburst),
+    .c_arvalid(gbus_local_arvalid), .c_arready(gbus_local_arready),
+    .c_rid(gbus_local_rid), .c_rdata(gbus_local_rdata), .c_rresp(gbus_local_rresp),
+    .c_rlast(gbus_local_rlast), .c_rvalid(gbus_local_rvalid), .c_rready(gbus_local_rready),
+    .d_arid(gbus_routed_arid), .d_araddr(gbus_routed_araddr), .d_arlen(gbus_routed_arlen),
+    .d_arsize(gbus_routed_arsize), .d_arburst(gbus_routed_arburst), .d_arlock(gbus_routed_arlock),
+    .d_arcache(gbus_routed_arcache), .d_arprot(gbus_routed_arprot), .d_arqos(gbus_routed_arqos),
+    .d_arvalid(gbus_routed_arvalid), .d_arready(gbus_routed_arready),
+    .d_rid(gbus_routed_rid), .d_rdata(gbus_routed_rdata), .d_rresp(gbus_routed_rresp),
+    .d_rlast(gbus_routed_rlast), .d_rvalid(gbus_routed_rvalid), .d_rready(gbus_routed_rready)
+  );
+
+  uvhs_gbus_c2h_dma #(
+    .AXIS_DATA_WIDTH(`CONFIG_DIFFTEST_HOST_AXIS_WIDTH),
+    .BAR_STATUS_FEAT(1)
+`ifdef UVHS_GBUS_ZERO_MASK
+    ,.ZERO_MASK(`UVHS_GBUS_ZERO_MASK)
+`endif
+  ) U_GBUS_C2H_DMA (
+    .clk(gbus_host_clk), .rstn(rstn_sw4), .stream_rstn(difftest_c2h_rstn),
     .s_tdata(difftest_to_host_axis_tdata), .s_tkeep(difftest_to_host_axis_tkeep),
     .s_tlast(difftest_to_host_axis_tlast), .s_tvalid(difftest_to_host_axis_tvalid_io),
     .s_tready(gbus_c2h_sready),
     .cfg_wr_en(gbus_c2h_cfg_wr_en), .cfg_wr_addr(gbus_cfg_local_wr_addr),
     .cfg_wdata(gbus_cfg_wdata), .cfg_rd_en(gbus_c2h_cfg_rd_en),
     .cfg_rd_addr(gbus_cfg_local_rd_addr), .cfg_rdata(gbus_c2h_cfg_rdata),
-    .cfg_rdata_vld(gbus_c2h_cfg_rdata_vld)
+    .cfg_rdata_vld(gbus_c2h_cfg_rdata_vld),
+    .s_arid(gbus_local_arid), .s_araddr(gbus_local_araddr), .s_arlen(gbus_local_arlen),
+    .s_arsize(gbus_local_arsize), .s_arburst(gbus_local_arburst),
+    .s_arvalid(gbus_local_arvalid), .s_arready(gbus_local_arready),
+    .s_rid(gbus_local_rid), .s_rdata(gbus_local_rdata), .s_rresp(gbus_local_rresp),
+    .s_rlast(gbus_local_rlast), .s_rvalid(gbus_local_rvalid), .s_rready(gbus_local_rready)
   );
+
+  // Synchronize sys_rstn (SW6) into gbus_host_clk.  Hardware sink reset
+  // (!sys_rstn_gbus2) aborts immediately; software H2C abort triggers on
+  // HOST_IO_CFG_RESET (0x0000, wdata[0]=1) or HOST_IO_MEM_H2C disable
+  // (0x0028, wdata[0]=0).  Repeated HOST_IO_MEM_H2C=1 writes stay idempotent
+  // on both wrapper and DifftestMemCtrl.
+  (* ASYNC_REG = "TRUE", SHREG_EXTRACT = "NO" *)
+  reg sys_rstn_gbus1, sys_rstn_gbus2;
+  always @(posedge gbus_host_clk or negedge sys_rstn) begin
+    if (!sys_rstn) begin
+      sys_rstn_gbus1 <= 1'b0;
+      sys_rstn_gbus2 <= 1'b0;
+    end else begin
+      sys_rstn_gbus1 <= 1'b1;
+      sys_rstn_gbus2 <= sys_rstn_gbus1;
+    end
+  end
+  wire gbus_h2c_sw_flush = gbus_axil_cfg_wr_en &&
+      (((gbus_cfg_local_wr_addr == 16'h0000) && gbus_cfg_wdata[0]) ||
+       ((gbus_cfg_local_wr_addr == 16'h0028) && !gbus_cfg_wdata[0]));
+  wire gbus_h2c_guard_flush = !sys_rstn_gbus2 || gbus_h2c_sw_flush;
+
+  uvhs_gbus_axi_write_guard U_GBUS_WRITE_GUARD (
+    .clk(gbus_host_clk), .rstn(rstn_sw4), .flush(gbus_h2c_guard_flush),
+    .s_awid(gbus_axi_awid), .s_awaddr(gbus_axi_awaddr), .s_awlen(gbus_axi_awlen),
+    .s_awsize(gbus_axi_awsize), .s_awburst(gbus_axi_awburst), .s_awlock(gbus_axi_awlock),
+    .s_awcache(gbus_axi_awcache), .s_awprot(gbus_axi_awprot), .s_awqos(gbus_axi_awqos),
+    .s_awvalid(gbus_axi_awvalid), .s_awready(gbus_axi_awready),
+    .s_wid(gbus_axi_wid), .s_wdata(gbus_axi_wdata), .s_wstrb(gbus_axi_wstrb),
+    .s_wlast(gbus_axi_wlast), .s_wvalid(gbus_axi_wvalid), .s_wready(gbus_axi_wready),
+    .s_bid(gbus_axi_bid), .s_bresp(gbus_axi_bresp), .s_bvalid(gbus_axi_bvalid),
+    .s_bready(gbus_axi_bready),
+    .d_awid(gbus_guard_awid), .d_awaddr(gbus_guard_awaddr), .d_awlen(gbus_guard_awlen),
+    .d_awsize(gbus_guard_awsize), .d_awburst(gbus_guard_awburst), .d_awlock(gbus_guard_awlock),
+    .d_awcache(gbus_guard_awcache), .d_awprot(gbus_guard_awprot), .d_awqos(gbus_guard_awqos),
+    .d_awvalid(gbus_guard_awvalid), .d_awready(gbus_guard_awready),
+    .d_wid(gbus_guard_wid), .d_wdata(gbus_guard_wdata), .d_wstrb(gbus_guard_wstrb),
+    .d_wlast(gbus_guard_wlast), .d_wvalid(gbus_guard_wvalid), .d_wready(gbus_guard_wready),
+    .d_bid(gbus_guard_bid), .d_bresp(gbus_guard_bresp), .d_bvalid(gbus_guard_bvalid),
+    .d_bready(gbus_guard_bready)
+  );
+
+  // DifftestMemCtrl consumes this H2C stream on difftest_pcie_clock
+  // (gbus_host_clk) and crosses to the memory clock internally.  Keep the
+  // fabric reset rstn_sw4 aligned with GeneralBus, read router, and write guard,
+  // while flushing buffered beats on H2C sink reset/re-arm.
+  wire gbus_bar_flush_pending;
+  uvhs_gbus_axi_to_axis #(
+    .ID_WIDTH(8),
+    .DATA_WIDTH(`CONFIG_DIFFTEST_HOST_AXIS_WIDTH)
+  ) U_GBUS_H2C_AXIS (
+    .clk(gbus_host_clk), .rstn(rstn_sw4),
+    .sink_rstn(sys_rstn_gbus2), .flush(gbus_h2c_sw_flush),
+    .hold_send(gbus_h2c_sw_flush || gbus_bar_flush_pending),
+    .s_awid(gbus_guard_awid), .s_awvalid(gbus_guard_awvalid), .s_awready(gbus_guard_awready),
+    .s_wdata(gbus_guard_wdata), .s_wstrb(gbus_guard_wstrb),
+    .s_wlast(gbus_guard_wlast), .s_wvalid(gbus_guard_wvalid), .s_wready(gbus_guard_wready),
+    .s_bid(gbus_guard_bid), .s_bresp(gbus_guard_bresp),
+    .s_bvalid(gbus_guard_bvalid), .s_bready(gbus_guard_bready),
+    .s_arid(gbus_routed_arid), .s_arlen(gbus_routed_arlen),
+    .s_arvalid(gbus_routed_arvalid), .s_arready(gbus_routed_arready),
+    .s_rid(gbus_routed_rid), .s_rdata(gbus_routed_rdata), .s_rresp(gbus_routed_rresp),
+    .s_rlast(gbus_routed_rlast), .s_rvalid(gbus_routed_rvalid), .s_rready(gbus_routed_rready),
+    .m_tvalid(difftest_from_host_axis_tvalid), .m_tdata(difftest_from_host_axis_tdata),
+    .m_tkeep(difftest_from_host_axis_tkeep), .m_tlast(difftest_from_host_axis_tlast),
+    .m_tready(difftest_from_host_axis_tready)
+  );
+  wire _unused_gbus_routed_meta = &{1'b0,
+      gbus_routed_araddr, gbus_routed_arsize, gbus_routed_arburst,
+      gbus_routed_arlock, gbus_routed_arcache, gbus_routed_arprot, gbus_routed_arqos,
+      gbus_guard_awaddr, gbus_guard_awlen, gbus_guard_awsize, gbus_guard_awburst,
+      gbus_guard_awlock, gbus_guard_awcache, gbus_guard_awprot, gbus_guard_awqos,
+      gbus_guard_wid};
+
+  wire gbus_bar_status_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
+      (gbus_cfg_local_wr_addr == 16'h1260);
+  wire gbus_bar_status_rd_en = gbus_cfg_rd_en && gbus_cfg_rd_in_window &&
+      (gbus_cfg_local_rd_addr == 16'h1260);
+  wire gbus_bar_wr_err;
+  wire gbus_bar_rd_err;
+  reg [31:0] gbus_bar_status_rdata;
+  reg        gbus_bar_status_rdata_vld;
+
+  always @(posedge gbus_host_clk or negedge rstn_sw4) begin
+    if (!rstn_sw4) begin
+      gbus_bar_status_rdata <= 32'b0;
+      gbus_bar_status_rdata_vld <= 1'b0;
+    end else begin
+      gbus_bar_status_rdata_vld <= gbus_bar_status_rd_en;
+      if (gbus_bar_status_rd_en)
+        gbus_bar_status_rdata <= {1'b1, 28'b0, !sys_rstn_gbus2, gbus_bar_rd_err, gbus_bar_wr_err};
+    end
+  end
 
   uvhs_generalbd_axilite_bridge U_GBUS_CONFIG_BRIDGE (
     .clk(gbus_host_clk), .rstn(rstn_sw4),
@@ -176,12 +330,20 @@ module uvhs_gbus_host_wrapper (
     .axil_araddr(XDMA_AXI_LITE_araddr), .axil_arvalid(XDMA_AXI_LITE_arvalid),
     .axil_arready(XDMA_AXI_LITE_arready), .axil_rdata(XDMA_AXI_LITE_rdata),
     .axil_rresp(XDMA_AXI_LITE_rresp), .axil_rvalid(XDMA_AXI_LITE_rvalid),
-    .axil_rready(XDMA_AXI_LITE_rready)
+    .axil_rready(XDMA_AXI_LITE_rready),
+    .bar_err_wr_clr(gbus_bar_status_wr_en && gbus_cfg_wdata[0]),
+    .bar_err_rd_clr(gbus_bar_status_wr_en && gbus_cfg_wdata[1]),
+    .bar_wr_err(gbus_bar_wr_err),
+    .bar_rd_err(gbus_bar_rd_err),
+    .gbd_wr_is_flush(gbus_h2c_sw_flush),
+    .flush_wr_pending(gbus_bar_flush_pending)
   );
   assign XDMA_AXI_LITE_awprot = 3'b0;
   assign XDMA_AXI_LITE_arprot = 3'b0;
-  assign gbus_cfg_rdata = gbus_axil_cfg_rdata_vld ? gbus_axil_cfg_rdata : gbus_c2h_cfg_rdata;
-  assign gbus_cfg_rdata_vld = gbus_axil_cfg_rdata_vld | gbus_c2h_cfg_rdata_vld;
+  assign gbus_cfg_rdata = gbus_axil_cfg_rdata_vld ? gbus_axil_cfg_rdata :
+                          gbus_bar_status_rdata_vld ? gbus_bar_status_rdata :
+                          gbus_c2h_cfg_rdata;
+  assign gbus_cfg_rdata_vld = gbus_axil_cfg_rdata_vld | gbus_bar_status_rdata_vld | gbus_c2h_cfg_rdata_vld;
 
   generalBD U_GBUS_GENERALBD (
     .i_clk        (gbus_host_clk),
@@ -219,68 +381,16 @@ module uvhs_gbus_host_wrapper (
     .sysbus_ghbd_i (gbus_sysbus_to_generalbus)
   );
 
-  uvhs_gbus_axi_to_axis #(
-      .ID_WIDTH(8), .DATA_WIDTH(256)
-  ) U_GBUS_H2C_AXIS (
-    .clk(gbus_host_clk), .rstn(rstn_sw4),
-    .s_awid(gbus_axi_awid), .s_awvalid(gbus_axi_awvalid),
-    .s_awready(gbus_axi_awready),
-    .s_wdata(gbus_axi_wdata), .s_wstrb(gbus_axi_wstrb),
-    .s_wlast(gbus_axi_wlast), .s_wvalid(gbus_axi_wvalid),
-    .s_wready(gbus_axi_wready), .s_bid(gbus_axi_bid),
-    .s_bresp(gbus_axi_bresp), .s_bvalid(gbus_axi_bvalid),
-    .s_bready(gbus_axi_bready), .s_arid(gbus_axi_arid),
-    .s_arvalid(gbus_axi_arvalid), .s_arready(gbus_axi_arready),
-    .s_rid(gbus_axi_rid), .s_rdata(gbus_axi_rdata),
-    .s_rresp(gbus_axi_rresp), .s_rlast(gbus_axi_rlast),
-    .s_rvalid(gbus_axi_rvalid), .s_rready(gbus_axi_rready),
-    .m_tvalid(gbus_h2c_axis_tvalid),
-    .m_tdata(gbus_h2c_axis_tdata),
-    .m_tkeep(gbus_h2c_axis_tkeep),
-    .m_tlast(gbus_h2c_axis_tlast),
-    .m_tready(gbus_h2c_axis_tready)
-  );
-  // DifftestMemCtrl H2C ignores AXI addresses and burst metadata.
-  wire _unused_gbus_axi3 = &{1'b0,
-      gbus_axi_awaddr, gbus_axi_awlen, gbus_axi_awsize, gbus_axi_awburst,
-      gbus_axi_awlock, gbus_axi_awcache, gbus_axi_awprot, gbus_axi_awqos,
-      gbus_axi_wid, gbus_axi_araddr, gbus_axi_arlen, gbus_axi_arsize,
-      gbus_axi_arburst, gbus_axi_arlock, gbus_axi_arcache, gbus_axi_arprot,
-      gbus_axi_arqos};
-
-  // GeneralBus H2C is on the free-running host clock.  DifftestMemCtrl's
-  // AXIS engine is on the gated CPU clock, so cross before SimTop.
-  uvhs_axis_async_fifo #(
-      .DATA_WIDTH(`CONFIG_DIFFTEST_HOST_AXIS_WIDTH),
-      .KEEP_WIDTH(`CONFIG_DIFFTEST_HOST_AXIS_BYTES),
-      .ADDR_WIDTH(4)
-  ) U_GBUS_H2C_CDC (
-      .s_clk(gbus_host_clk),
-      .s_rstn(rstn_sw4),
-      .s_tdata(gbus_h2c_axis_tdata),
-      .s_tkeep(gbus_h2c_axis_tkeep),
-      .s_tlast(gbus_h2c_axis_tlast),
-      .s_tvalid(gbus_h2c_axis_tvalid),
-      .s_tready(gbus_h2c_axis_tready),
-      .s_has_data(),
-      .m_clk(inter_soc_clk),
-      .m_rstn(inter_soc_sync_rstn),
-      .m_tdata(difftest_from_host_axis_tdata),
-      .m_tkeep(difftest_from_host_axis_tkeep),
-      .m_tlast(difftest_from_host_axis_tlast),
-      .m_tvalid(difftest_from_host_axis_tvalid),
-      .m_tready(difftest_from_host_axis_tready),
-      .m_has_data()
-  );
-
-  // GeneralBD AXI-Lite is on the free-running GBus host clock.  The DiffTest
-  // config slave is on sys_clk_i, so cross only in the GBus build.
+  // GeneralBD AXI-Lite is on the free-running GBus host clock (rstn_sw4).
+  // The DiffTest config slave is on sys_clk_i (sys_rstn), so cross domains
+  // with per-side resets matching each bridge endpoint.
   uvhs_axilite_cdc_bridge #(
       .ADDR_WIDTH (32),
-      .DATA_WIDTH (32)
+      .DATA_WIDTH (32),
+      .CFG_RESET_HOLDOFF (16)
   ) difftest_cfg_axilite_cdc (
       .s_clk      (gbus_host_clk),
-      .s_resetn   (sys_rstn),
+      .s_resetn   (rstn_sw4),
       .s_awaddr   (XDMA_AXI_LITE_awaddr),
       .s_awprot   (XDMA_AXI_LITE_awprot),
       .s_awvalid  (XDMA_AXI_LITE_awvalid),
