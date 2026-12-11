@@ -8,6 +8,7 @@ module uvhs_async_fifo #(
 ) (
     input  wire              s_clk,
     input  wire              s_rstn,
+    input  wire              s_clr,
     input  wire [WIDTH-1:0]  s_data,
     input  wire              s_valid,
     output wire              s_ready,
@@ -15,6 +16,7 @@ module uvhs_async_fifo #(
 
     input  wire              m_clk,
     input  wire              m_rstn,
+    input  wire              m_clr,
     output wire [WIDTH-1:0]  m_data,
     output wire              m_valid,
     input  wire              m_ready,
@@ -39,11 +41,11 @@ module uvhs_async_fifo #(
   };
   wire full = wgray_incremented == full_compare;
   wire fifo_not_empty = rgray != wgray_rsync2;
-  assign s_ready = !full;
-  assign s_has_data = wgray != rgray_wsync2;
-  assign m_has_data = fifo_not_empty | out_valid;
+  assign s_ready = !s_clr && !full;
+  assign s_has_data = !s_clr && (wgray != rgray_wsync2);
+  assign m_has_data = !m_clr && (fifo_not_empty | out_valid);
   assign m_data = out_data;
-  assign m_valid = out_valid;
+  assign m_valid = !m_clr && out_valid;
 
   always @(posedge s_clk) begin
     if (s_valid && s_ready)
@@ -52,6 +54,11 @@ module uvhs_async_fifo #(
 
   always @(posedge s_clk or negedge s_rstn) begin
     if (!s_rstn) begin
+      wbin <= 0;
+      wgray <= 0;
+      rgray_wsync1 <= 0;
+      rgray_wsync2 <= 0;
+    end else if (s_clr) begin
       wbin <= 0;
       wgray <= 0;
       rgray_wsync1 <= 0;
@@ -67,7 +74,7 @@ module uvhs_async_fifo #(
   end
 
   always @(posedge m_clk) begin
-    if (!out_valid || m_ready) begin
+    if (!m_clr && (!out_valid || m_ready)) begin
       if (fifo_not_empty)
         out_data <= mem[rbin[ADDR_WIDTH-1:0]];
     end
@@ -75,6 +82,12 @@ module uvhs_async_fifo #(
 
   always @(posedge m_clk or negedge m_rstn) begin
     if (!m_rstn) begin
+      rbin <= 0;
+      rgray <= 0;
+      wgray_rsync1 <= 0;
+      wgray_rsync2 <= 0;
+      out_valid <= 1'b0;
+    end else if (m_clr) begin
       rbin <= 0;
       rgray <= 0;
       wgray_rsync1 <= 0;
