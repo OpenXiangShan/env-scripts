@@ -2,7 +2,8 @@
 
 // Converts the local bus emitted by the UVHS generalBD IP into the existing
 // DiffTest AXI-Lite config BAR.  The local bus has no ready signal; one command
-// is held until the AXI-Lite response completes.
+// is held until the AXI-Lite response completes, and a read pulse arriving
+// while a posted write is still finishing is queued and issued right after B.
 module uvhs_generalbd_axilite_bridge (
     input wire clk,
     input wire rstn,
@@ -37,6 +38,8 @@ module uvhs_generalbd_axilite_bridge (
     reg aw_done, w_done;
     reg [15:0] pending_addr;
     reg [31:0] pending_data;
+    reg        queued_rd;
+    reg [15:0] queued_rd_addr;
 
     always @(posedge clk or negedge rstn) begin
         if (!rstn) begin
@@ -45,6 +48,8 @@ module uvhs_generalbd_axilite_bridge (
             w_done <= 1'b0;
             pending_addr <= 16'b0;
             pending_data <= 32'b0;
+            queued_rd <= 1'b0;
+            queued_rd_addr <= 16'b0;
             gbd_rdata <= 32'b0;
             gbd_rdata_vld <= 1'b0;
         end else begin
@@ -56,6 +61,8 @@ module uvhs_generalbd_axilite_bridge (
                         pending_data <= gbd_wdata;
                         aw_done <= 1'b0;
                         w_done <= 1'b0;
+                        queued_rd <= gbd_rd_en;
+                        queued_rd_addr <= gbd_rd_addr;
                         state <= S_AW_W;
                     end else if (gbd_rd_en) begin
                         pending_addr <= gbd_rd_addr;
@@ -63,13 +70,33 @@ module uvhs_generalbd_axilite_bridge (
                     end
                 end
                 S_AW_W: begin
+                    if (gbd_rd_en && !queued_rd) begin
+                        queued_rd <= 1'b1;
+                        queued_rd_addr <= gbd_rd_addr;
+                    end
                     if (axil_awvalid && axil_awready) aw_done <= 1'b1;
                     if (axil_wvalid && axil_wready) w_done <= 1'b1;
                     if ((aw_done || (axil_awvalid && axil_awready)) &&
                         (w_done || (axil_wvalid && axil_wready)))
                         state <= S_B;
                 end
-                S_B: if (axil_bvalid) state <= S_IDLE;
+                S_B: begin
+                    if (axil_bvalid) begin
+                        if (queued_rd) begin
+                            pending_addr <= queued_rd_addr;
+                            queued_rd <= 1'b0;
+                            state <= S_AR;
+                        end else if (gbd_rd_en) begin
+                            pending_addr <= gbd_rd_addr;
+                            state <= S_AR;
+                        end else begin
+                            state <= S_IDLE;
+                        end
+                    end else if (gbd_rd_en && !queued_rd) begin
+                        queued_rd <= 1'b1;
+                        queued_rd_addr <= gbd_rd_addr;
+                    end
+                end
                 S_AR: if (axil_arvalid && axil_arready) state <= S_R;
                 S_R: if (axil_rvalid) begin
                     gbd_rdata <= axil_rdata;
