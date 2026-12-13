@@ -272,14 +272,26 @@ proc uvhs_query_default_clock_frequency {clock} {
     return [lindex $frequencies 0]
 }
 
-set ::uvhs_min_clock_frequency 100000
+proc uvhs_resolve_clock_frequency {clock use_defaults} {
+    if {$use_defaults && ![catch {uvhs_query_default_clock_frequency $clock} frequency]} {
+        return $frequency
+    }
+    return [uvhs_query_clock_frequency $clock]
+}
 
-proc uvhs_capture_parent_clock {capture_clock global_clocks} {
+set ::uvhs_min_clock_frequency 100000
+set ::uvhs_max_tmclk_ratio 2147483647
+
+proc uvhs_capture_parent_clock {capture_clock global_clocks {is_async_llc ""}} {
     if {$capture_clock eq ""} {
         return ""
     }
     if {$capture_clock in $global_clocks} {
         return $capture_clock
+    }
+    if {$is_async_llc eq ""} {
+        set db_path [expr {[info exists ::uvhs_db_path] ? $::uvhs_db_path : ""}]
+        set is_async_llc [uvhs_is_async_llc_db $db_path $global_clocks]
     }
     # Split hierarchical paths (including UVHS _UVin_ flattened segments) into
     # complete identifiers so substrings like cqetmclk never alias tmclk.
@@ -291,8 +303,11 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks} {
         set parent ""
         switch -exact -- $token {
             clk5_p - SOC_CLK_CTRL - inter_soc_clk - difftest_ref_clk -
-            cpu_clk_src_i - dbg_clk_buf - ref_clk_i - axi_bus_clk - sys_clk_i {
+            cpu_clk_src_i - dbg_clk_buf {
                 set parent clk5_p
+            }
+            llc_clk_p - LLC_CLK_CTRL - inter_llc_clk - llc_clk_buf {
+                set parent llc_clk_p
             }
             clk8_p - RTC_CLK_CTRL - inter_rtc_clk - tmclk - tmclk_buf {
                 set parent clk8_p
@@ -301,10 +316,14 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks} {
             gbus_host_clk {
                 set parent clk6_p
             }
+            ref_clk_i - axi_bus_clk - sys_clk_i {
+                set parent [expr {$is_async_llc ? "llc_clk_p" : "clk5_p"}]
+            }
             default {
-                if {[regexp {^(SOC|RTC)_CLK_CTRL_rep[0-9]+$} $token -> kind]} {
+                if {[regexp {^(SOC|LLC|RTC)_CLK_CTRL_rep[0-9]+$} $token -> kind]} {
                     switch -exact -- $kind {
                         SOC { set parent clk5_p }
+                        LLC { set parent llc_clk_p }
                         RTC { set parent clk8_p }
                     }
                 }
@@ -474,36 +493,334 @@ proc uvhs_query_gated_clocks {} {
     return [lsort -unique $gated_clocks]
 }
 
-proc uvhs_configure_tmclk_from_cpu {{cpu_frequency ""}} {
-    if {![uvhs_clock_exists clk8_p]} {
-        puts "INFO: clk8_p is not present in this runtime DB; skipping TMCLK scaling"
-        return
+proc uvhs_parse_tmclk_ratio {name raw} {
+    if {![regexp {^[1-9][0-9]*$} $raw] || $raw > $::uvhs_max_tmclk_ratio} {
+        error [format {%s must be an integer in [1, %d]: %s} \
+            $name $::uvhs_max_tmclk_ratio $raw]
     }
-    # Keep the CPU-to-TMCLK relationship stable across sign-off frequencies.
-    # The environment variable remains available for controlled experiments,
-    # while the normal Make/runtime path supplies the fixed 50:1 default.
-    set ratio_value 50
+    return [expr {$raw + 0}]
+}
+
+proc uvhs_is_async_llc_db {db_path clock_names} {
+    if {$db_path ne ""} {
+        set stamp_file [file join $db_path fpga_diff_async_llc]
+        if {[file isfile $stamp_file]} {
+            set fp [open $stamp_file r]
+            set raw [string trim [read $fp]]
+            close $fp
+            if {$raw ni {0 1}} {
+                error "recorded build UVHS_KMH_ASYNC_LLC must be 0 or 1: '$raw'"
+            }
+            return [expr {$raw eq "1"}]
+        }
+    }
+    if {[info exists ::uvhs_is_async_llc] &&
+        (![info exists ::uvhs_db_path] || $db_path eq "" || $db_path eq $::uvhs_db_path)} {
+        return $::uvhs_is_async_llc
+    }
+    return [expr {"llc_clk_p" in $clock_names}]
+}
+
+proc uvhs_resolve_tmclk_ratio {db_path {clock_names ""}} {
+    if {$clock_names eq ""} {
+        set clock_names [uvhs_query_clock_names]
+    }
+    set is_async_llc [uvhs_is_async_llc_db $db_path $clock_names]
+    set build_ratio ""
+    if {$db_path ne ""} {
+        set ratio_file [file join $db_path fpga_diff_tmclk_ratio]
+        if {[file isfile $ratio_file]} {
+            set fp [open $ratio_file r]
+            set raw [string trim [read $fp]]
+            close $fp
+            set build_ratio [uvhs_parse_tmclk_ratio "recorded build TMCLK-to-CPU clock ratio" $raw]
+        }
+    }
+    set env_ratio ""
     if {[info exists ::env(UVHS_TMCLK_CPU_RATIO)] &&
         [string trim $::env(UVHS_TMCLK_CPU_RATIO)] ne ""} {
-        set ratio_value $::env(UVHS_TMCLK_CPU_RATIO)
+        set env_ratio [uvhs_parse_tmclk_ratio "TMCLK-to-CPU clock ratio" \
+            [string trim $::env(UVHS_TMCLK_CPU_RATIO)]]
     }
-    set ratio [uvhs_parse_integer "TMCLK-to-CPU clock ratio" $ratio_value]
-    if {$ratio <= 0} {
-        error "TMCLK-to-CPU clock ratio must be positive: $ratio"
+    if {$build_ratio ne "" && $env_ratio ne "" && $env_ratio != $build_ratio} {
+        error [format \
+            "runtime UVHS_TMCLK_CPU_RATIO=%d does not match build ratio %d recorded in %s" \
+            $env_ratio $build_ratio [file join $db_path fpga_diff_tmclk_ratio]]
     }
+    if {$build_ratio ne ""} {
+        return $build_ratio
+    }
+    if {$is_async_llc} {
+        if {$env_ratio ne ""} {
+            puts [format \
+                "WARN: async-LLC database %s is missing fpga_diff_tmclk_ratio; using explicit UVHS_TMCLK_CPU_RATIO=%d" \
+                $db_path $env_ratio]
+            return $env_ratio
+        }
+        error [format \
+            "async-LLC database %s is missing fpga_diff_tmclk_ratio; set UVHS_TMCLK_CPU_RATIO explicitly or rerun uvhs_backend" \
+            $db_path]
+    }
+    return [expr {$env_ratio ne "" ? $env_ratio : 50}]
+}
+
+proc uvhs_signoff_tmclk_frequency {use_defaults} {
+    if {[info exists ::uvhs_signoff_tmclk_frequency] &&
+        $::uvhs_signoff_tmclk_frequency ne ""} {
+        return $::uvhs_signoff_tmclk_frequency
+    }
+    return [uvhs_resolve_clock_frequency clk8_p $use_defaults]
+}
+
+proc uvhs_plan_cpu_tmclk_pair {cpu_frequency db_path use_defaults {tmclk_cap ""}} {
+    # Plan clk5_p / clk8_p within the UVHS 100 kHz PLL minimum and sign-off /
+    # ILA ceilings. Synchronous builds use nearest-Hz division and reject
+    # ratios below 100 kHz; async-LLC builds round up to 1 kHz (clamped to
+    # >= 100 kHz) so f_tmclk >= f_cpu / ratio for rtc_clk_en_cdc.
+    set clock_names [uvhs_query_clock_names]
+    set ratio [uvhs_resolve_tmclk_ratio $db_path $clock_names]
+    set is_async_llc [uvhs_is_async_llc_db $db_path $clock_names]
+    set min_pll $::uvhs_min_clock_frequency
 
     if {$cpu_frequency eq ""} {
         set cpu_frequency [uvhs_query_clock_frequency clk5_p]
     }
-    set tmclk_frequency [expr {round(double($cpu_frequency) / $ratio)}]
-    if {$tmclk_frequency <= 0} {
-        error "derived TMCLK frequency is invalid: $tmclk_frequency"
+    if {$cpu_frequency < $min_pll} {
+        error [format "planned clk5_p %d Hz is below UVHS minimum %d Hz" \
+            $cpu_frequency $min_pll]
     }
 
+    set signoff_tmclk [uvhs_signoff_tmclk_frequency $use_defaults]
+    set max_tmclk [expr {
+        $tmclk_cap ne "" && $tmclk_cap < $signoff_tmclk ? $tmclk_cap : $signoff_tmclk
+    }]
+    if {$max_tmclk < $min_pll} {
+        error [format "effective clk8_p ceiling %d Hz is below UVHS minimum %d Hz" \
+            $max_tmclk $min_pll]
+    }
+
+    if {!$is_async_llc} {
+        if {$cpu_frequency < ($min_pll * $ratio)} {
+            error [format \
+                "synchronous %d:1 TMCLK ratio requires clk5_p >= %d Hz to meet UVHS %d Hz minimum (got clk5_p=%d Hz)" \
+                $ratio [expr {$min_pll * $ratio}] $min_pll $cpu_frequency]
+        }
+        set target_tmclk [expr {($cpu_frequency + ($ratio / 2)) / $ratio}]
+        if {$tmclk_cap eq "" && $target_tmclk > $signoff_tmclk} {
+            error [format \
+                "derived clk8_p %d Hz (clk5_p=%d Hz, ratio=%d) exceeds sign-off limit %d Hz" \
+                $target_tmclk $cpu_frequency $ratio $signoff_tmclk]
+        }
+        if {$target_tmclk <= $max_tmclk} {
+            set tmclk_frequency $target_tmclk
+        } else {
+            set tmclk_frequency $max_tmclk
+            set lowered_cpu [expr {$tmclk_frequency * $ratio}]
+            if {$lowered_cpu < $cpu_frequency} {
+                puts [format \
+                    "INFO: lowering clk5_p from %d Hz to %d Hz to preserve %d:1 ratio under clk8_p cap %d Hz" \
+                    $cpu_frequency $lowered_cpu $ratio $tmclk_frequency]
+                set cpu_frequency $lowered_cpu
+            }
+        }
+    } else {
+        set min_tmclk [expr {($cpu_frequency + $ratio - 1) / $ratio}]
+        if {$tmclk_cap eq "" && $min_tmclk > ($signoff_tmclk + 1000)} {
+            error [format \
+                "derived clk8_p %d Hz (clk5_p=%d Hz, ratio=%d) exceeds sign-off limit %d Hz" \
+                $min_tmclk $cpu_frequency $ratio $signoff_tmclk]
+        }
+        set safe_tmclk [expr {(($min_tmclk + 999) / 1000) * 1000}]
+        if {$safe_tmclk < $min_pll} {
+            puts [format \
+                "INFO: clamping async-LLC clk8_p parent from %d Hz to UVHS %d Hz minimum (rtc_clk_en_cdc paces inter_rtc_clk at %d:1)" \
+                $safe_tmclk $min_pll $ratio]
+            set safe_tmclk $min_pll
+        }
+        if {$safe_tmclk <= $max_tmclk} {
+            set tmclk_frequency $safe_tmclk
+        } else {
+            set tmclk_frequency [expr {($max_tmclk / 1000) * 1000}]
+            if {$tmclk_frequency < $min_pll} {
+                error [format "aligned clk8_p ceiling %d Hz is below UVHS minimum %d Hz" \
+                    $tmclk_frequency $min_pll]
+            }
+            set lowered_cpu [expr {$tmclk_frequency * $ratio}]
+            if {$lowered_cpu < $cpu_frequency} {
+                puts [format \
+                    "INFO: lowering clk5_p from %d Hz to %d Hz to preserve f_tmclk >= f_cpu/%d under clk8_p cap %d Hz" \
+                    $cpu_frequency $lowered_cpu $ratio $tmclk_frequency]
+                set cpu_frequency $lowered_cpu
+            }
+        }
+    }
+
+    if {$cpu_frequency < $min_pll || $tmclk_frequency < $min_pll ||
+        ($is_async_llc && $tmclk_frequency * $ratio < $cpu_frequency)} {
+        error [format \
+            "planned clock pair violates constraints (clk5_p=%d Hz, clk8_p=%d Hz, ratio=%d, min=%d Hz)" \
+            $cpu_frequency $tmclk_frequency $ratio $min_pll]
+    }
+    return [list $cpu_frequency $tmclk_frequency $ratio]
+}
+
+proc uvhs_assert_cpu_tmclk_pair {{db_path ""} {use_defaults 1} {tmclk_cap ""} {check_sync_ratio 1}} {
+    set clock_names [uvhs_query_clock_names]
+    set is_async_llc [uvhs_is_async_llc_db $db_path $clock_names]
+    set ratio [uvhs_resolve_tmclk_ratio $db_path $clock_names]
+    set signoff_tmclk [uvhs_signoff_tmclk_frequency $use_defaults]
+    set actual_cpu [uvhs_query_clock_frequency clk5_p]
+    set actual_tmclk [uvhs_query_clock_frequency clk8_p]
+    if {$actual_tmclk > $signoff_tmclk} {
+        error [format \
+            "committed clk8_p=%d Hz exceeds sign-off limit %d Hz (clk5_p=%d Hz, ratio=%d)" \
+            $actual_tmclk $signoff_tmclk $actual_cpu $ratio]
+    }
+    if {$tmclk_cap ne "" && $actual_tmclk > ($tmclk_cap + 1000)} {
+        error [format \
+            "committed clk8_p=%d Hz exceeds capture cap %d Hz (clk5_p=%d Hz, ratio=%d)" \
+            $actual_tmclk $tmclk_cap $actual_cpu $ratio]
+    }
+    if {$is_async_llc && $actual_tmclk * $ratio < $actual_cpu} {
+        error [format \
+            "committed clock pair violates f_tmclk >= f_cpu/%d (clk5_p=%d Hz, clk8_p=%d Hz)" \
+            $ratio $actual_cpu $actual_tmclk]
+    }
+    if {!$is_async_llc && $check_sync_ratio} {
+        set expected_tmclk [expr {($actual_cpu + ($ratio / 2)) / $ratio}]
+        set sync_tol [expr {$expected_tmclk / 200}]
+        if {$sync_tol < 1000} {
+            set sync_tol 1000
+        }
+        if {abs($actual_tmclk - $expected_tmclk) > $sync_tol} {
+            error [format \
+                "committed synchronous clock pair deviates from %d:1 ratio beyond +/-%d Hz (clk5_p=%d Hz, expected clk8_p=%d Hz, actual clk8_p=%d Hz)" \
+                $ratio $sync_tol $actual_cpu $expected_tmclk $actual_tmclk]
+        }
+    }
     puts [format \
-        "INFO: setting clk8_p to %d Hz from clk5_p %d Hz at %d:1" \
-        $tmclk_frequency $cpu_frequency $ratio]
-    config -clock -name clk8_p -frequency $tmclk_frequency
+        "INFO: verified committed clock pair clk5_p=%d Hz, clk8_p=%d Hz (ratio=%d)" \
+        $actual_cpu $actual_tmclk $ratio]
+}
+
+proc uvhs_verify_cpu_tmclk_pair {{db_path ""} {use_defaults 1} {requested_tmclk ""} {tmclk_cap ""}} {
+    set clock_names [uvhs_query_clock_names]
+    set is_async_llc [uvhs_is_async_llc_db $db_path $clock_names]
+    set ratio [uvhs_resolve_tmclk_ratio $db_path $clock_names]
+    set signoff_tmclk [uvhs_signoff_tmclk_frequency $use_defaults]
+    set max_tmclk [expr {
+        $tmclk_cap ne "" && $tmclk_cap < $signoff_tmclk ? $tmclk_cap : $signoff_tmclk
+    }]
+    set actual_cpu [uvhs_query_clock_frequency clk5_p]
+    set actual_tmclk [uvhs_query_clock_frequency clk8_p]
+    if {$is_async_llc && $actual_tmclk * $ratio < $actual_cpu} {
+        # Fallback if hardware quantizes coarser than 1 kHz during cold init:
+        # raise clk8_p within ceiling if not already tried, else lower clk5_p.
+        set needed_tmclk [expr {($actual_cpu + $ratio - 1) / $ratio}]
+        set bumped_tmclk [expr {(($needed_tmclk + 999) / 1000) * 1000}]
+        if {$bumped_tmclk <= $actual_tmclk} {
+            set bumped_tmclk [expr {$actual_tmclk + 1000}]
+        }
+        if {$bumped_tmclk <= $max_tmclk &&
+            ($requested_tmclk eq "" || $bumped_tmclk > $requested_tmclk)} {
+            puts [format "INFO: committed clk8_p=%d Hz < ceil(%d/%d); retrying clk8_p=%d Hz" \
+                $actual_tmclk $actual_cpu $ratio $bumped_tmclk]
+            config -clock -name clk8_p -frequency $bumped_tmclk
+            config -clock -commit
+        } else {
+            set lowered_cpu [expr {$actual_tmclk * $ratio}]
+            if {$lowered_cpu < $::uvhs_min_clock_frequency} {
+                error [format \
+                    "committed clock pair violates f_tmclk >= f_cpu/%d (clk5_p=%d Hz, clk8_p=%d Hz)" \
+                    $ratio $actual_cpu $actual_tmclk]
+            }
+            puts [format "INFO: committed clk8_p=%d Hz < ceil(%d/%d) at cap %d Hz; lowering clk5_p to %d Hz" \
+                $actual_tmclk $actual_cpu $ratio $max_tmclk $lowered_cpu]
+            config -clock -name clk5_p -frequency $lowered_cpu
+            config -clock -commit
+        }
+    }
+    uvhs_assert_cpu_tmclk_pair $db_path $use_defaults $tmclk_cap 1
+}
+
+proc uvhs_apply_live_clocks {target_clocks db_path use_defaults {tmclk_cap ""} {force_reapply 0}} {
+    # Apply live CPU/TMCLK changes in two monotonic commits so f_tmclk >=
+    # f_cpu / ratio holds at every intermediate instant: lower clk5_p before
+    # lowering clk8_p, and raise clk8_p before raising clk5_p.
+    set clock_names [uvhs_query_clock_names]
+    set is_async_llc [uvhs_is_async_llc_db $db_path $clock_names]
+    if {$is_async_llc && "llc_clk_p" ni $clock_names} {
+        error "llc_clk_p missing from query -clock in async-LLC mode"
+    }
+    set has_tmclk [expr {"clk8_p" in $clock_names}]
+    if {$is_async_llc && !$has_tmclk} {
+        error "clk8_p missing from query -clock in async-LLC mode"
+    }
+    set cur_cpu [uvhs_query_clock_frequency clk5_p]
+    set cur_tmclk [expr {$has_tmclk ? [uvhs_query_clock_frequency clk8_p] : 0}]
+    set ratio [expr {$has_tmclk ? [uvhs_resolve_tmclk_ratio $db_path $clock_names] : 50}]
+
+    set stage1 {}
+    set stage2 {}
+    dict for {cname target_freq} $target_clocks {
+        set cur_freq [uvhs_query_clock_frequency $cname]
+        if {!$force_reapply && $target_freq == $cur_freq} {
+            continue
+        }
+        if {$cname eq "clk8_p"} {
+            if {$target_freq >= $cur_tmclk} {
+                dict set stage1 clk8_p $target_freq
+            } else {
+                dict set stage2 clk8_p $target_freq
+            }
+        } elseif {$cname eq "clk5_p"} {
+            if {$target_freq <= $cur_cpu} {
+                dict set stage1 clk5_p $target_freq
+            } else {
+                dict set stage2 clk5_p $target_freq
+            }
+        } else {
+            dict set stage1 $cname $target_freq
+        }
+    }
+
+    if {[dict size $stage1] > 0} {
+        dict for {cname freq} $stage1 {
+            puts "INFO: setting $cname to $freq Hz (stage 1)"
+            config -clock -name $cname -frequency $freq
+        }
+        config -clock -commit
+        if {$has_tmclk} {
+            set stage1_cap [expr {[dict exists $stage1 clk8_p] ? $tmclk_cap : ""}]
+            set stage1_check_sync [expr {[dict size $stage2] == 0}]
+            uvhs_assert_cpu_tmclk_pair $db_path $use_defaults $stage1_cap $stage1_check_sync
+        }
+    }
+
+    if {[dict size $stage2] > 0} {
+        if {$is_async_llc} {
+            uvhs_query_clock_frequency llc_clk_p
+            set actual_cpu [uvhs_query_clock_frequency clk5_p]
+            set actual_tmclk [uvhs_query_clock_frequency clk8_p]
+            set next_cpu [expr {[dict exists $stage2 clk5_p] ? [dict get $stage2 clk5_p] : $actual_cpu}]
+            set next_tmclk [expr {[dict exists $stage2 clk8_p] ? [dict get $stage2 clk8_p] : $actual_tmclk}]
+            if {$next_tmclk * $ratio < $actual_cpu || $next_tmclk * $ratio < $next_cpu} {
+                error [format \
+                    "refusing stage 2 (clk5_p=%d Hz, clk8_p=%d Hz, measured clk5_p=%d Hz): violates f_tmclk >= f_cpu/%d" \
+                    $next_cpu $next_tmclk $actual_cpu $ratio]
+            }
+        }
+        dict for {cname freq} $stage2 {
+            puts "INFO: setting $cname to $freq Hz (stage 2)"
+            config -clock -name $cname -frequency $freq
+        }
+        config -clock -commit
+        if {$has_tmclk} {
+            uvhs_assert_cpu_tmclk_pair $db_path $use_defaults $tmclk_cap 1
+        }
+    } elseif {[dict size $stage1] == 0 && $has_tmclk} {
+        uvhs_assert_cpu_tmclk_pair $db_path $use_defaults $tmclk_cap 1
+    }
 }
 
 proc uvhs_capture_station_parent_counts {global_clocks} {
@@ -536,11 +853,16 @@ proc uvhs_restore_ila_clock {} {
     set saved_clocks $::uvhs_ila_original_clocks
     if {[info exists ::uvhs_ila_adjusted_clock] && $::uvhs_ila_adjusted_clock &&
         [dict size $saved_clocks] > 0} {
+        set db_path [expr {[info exists ::uvhs_db_path] ? $::uvhs_db_path : ""}]
+        set use_defaults [expr {
+            [info exists ::uvhs_has_default_clocks] ? $::uvhs_has_default_clocks : 1
+        }]
         dict for {clock frequency} $saved_clocks {
             puts "INFO: restoring $clock to $frequency Hz"
-            config -clock -name $clock -frequency $frequency
         }
-        config -clock -commit
+        # Force re-staging every saved clock so restore overwrites any
+        # uncommitted staged values left behind by a failed earlier stage.
+        uvhs_apply_live_clocks $saved_clocks $db_path $use_defaults "" 1
         dict for {clock expected_freq} $saved_clocks {
             set actual_freq [uvhs_query_clock_frequency $clock]
             if {abs($actual_freq - $expected_freq) > 1} {
@@ -571,7 +893,7 @@ proc uvhs_prepare_ila_clock {clock} {
     set bandwidth_limit 102336000000
     set bandwidth_budget [expr {($bandwidth_limit * 9) / 10}]
     set min_pll $::uvhs_min_clock_frequency
-    set throttleable_clocks {clk5_p clk8_p}
+    set throttleable_clocks {clk5_p llc_clk_p clk8_p}
     if {$clock ne "clk6_p" && $clock ni $throttleable_clocks} {
         lappend throttleable_clocks $clock
     }
@@ -621,40 +943,23 @@ proc uvhs_prepare_ila_clock {clock} {
         }
     }
 
-    # Couple clk5_p and clk8_p across all FPGAs after per-FPGA bandwidth
-    # caps are computed so throttling on one FPGA never breaks the CPU:TMCLK
-    # ratio or drops either clock below the UVHS PLL floor.
-    if {"clk5_p" in $clock_names && "clk8_p" in $clock_names} {
-        set cpu_cap [dict get $target_freqs clk5_p]
-        set tmclk_cap [dict get $target_freqs clk8_p]
-        if {$cpu_cap != [dict get $cur_freqs clk5_p] ||
-            $tmclk_cap != [dict get $cur_freqs clk8_p]} {
-            set ratio_value 50
-            if {[info exists ::env(UVHS_TMCLK_CPU_RATIO)] &&
-                [string trim $::env(UVHS_TMCLK_CPU_RATIO)] ne ""} {
-                set ratio_value $::env(UVHS_TMCLK_CPU_RATIO)
-            }
-            set ratio [uvhs_parse_integer "TMCLK-to-CPU clock ratio" $ratio_value]
-            if {$ratio <= 0} {
-                error "TMCLK-to-CPU clock ratio must be positive: $ratio"
-            }
-            set derived_tmclk [expr {($cpu_cap + ($ratio / 2)) / $ratio}]
-            if {$derived_tmclk <= $tmclk_cap} {
-                set final_cpu $cpu_cap
-                set final_tmclk $derived_tmclk
-            } else {
-                set final_tmclk $tmclk_cap
-                set lowered_cpu [expr {$final_tmclk * $ratio}]
-                set final_cpu [expr {$lowered_cpu < $cpu_cap ? $lowered_cpu : $cpu_cap}]
-            }
-            if {$final_cpu < $min_pll || $final_tmclk < $min_pll} {
-                error [format \
-                    "paired UHD throttling falls below UVHS %d Hz PLL minimum (clk5_p=%d Hz, clk8_p=%d Hz, ratio=%d)" \
-                    $min_pll $final_cpu $final_tmclk $ratio]
-            }
-            dict set target_freqs clk5_p $final_cpu
-            dict set target_freqs clk8_p $final_tmclk
+    set db_path [expr {[info exists ::uvhs_db_path] ? $::uvhs_db_path : ""}]
+    set use_defaults [expr {
+        [info exists ::uvhs_has_default_clocks] ? $::uvhs_has_default_clocks : 1
+    }]
+    set has_tmclk [dict exists $cur_freqs clk8_p]
+    set tmclk_cap ""
+    set cpu_changed [expr {[dict get $target_freqs clk5_p] != [dict get $cur_freqs clk5_p]}]
+    set tmclk_changed [expr {$has_tmclk && [dict get $target_freqs clk8_p] != [dict get $cur_freqs clk8_p]}]
+    if {$has_tmclk && ($cpu_changed || $tmclk_changed)} {
+        if {$tmclk_changed} {
+            set tmclk_cap [dict get $target_freqs clk8_p]
         }
+        lassign [uvhs_plan_cpu_tmclk_pair \
+            [dict get $target_freqs clk5_p] $db_path $use_defaults $tmclk_cap] \
+            planned_cpu planned_tmclk _
+        dict set target_freqs clk5_p $planned_cpu
+        dict set target_freqs clk8_p $planned_tmclk
     }
 
     set changed_targets {}
@@ -666,8 +971,7 @@ proc uvhs_prepare_ila_clock {clock} {
             dict set saved_originals $cname $c_freq
         }
     }
-    if {([dict exists $changed_targets clk5_p] || [dict exists $changed_targets clk8_p]) &&
-        "clk5_p" in $clock_names && "clk8_p" in $clock_names} {
+    if {$has_tmclk && ([dict exists $changed_targets clk5_p] || [dict exists $changed_targets clk8_p])} {
         dict set saved_originals clk5_p [dict get $cur_freqs clk5_p]
         dict set saved_originals clk8_p [dict get $cur_freqs clk8_p]
     }
@@ -679,10 +983,7 @@ proc uvhs_prepare_ila_clock {clock} {
     puts "INFO: UHD capture stations per FPGA/parent: $fpga_parent_counts"
     if {$::uvhs_ila_adjusted_clock} {
         puts "INFO: UHD capture clock throttling plan: $changed_targets"
-        dict for {cname freq} $changed_targets {
-            config -clock -name $cname -frequency $freq
-        }
-        config -clock -commit
+        uvhs_apply_live_clocks $changed_targets $db_path $use_defaults $tmclk_cap
         dict for {fpga inner} $fpga_parent_counts {
             set actual_bps 0
             dict for {parent cnt} $inner {
@@ -916,6 +1217,7 @@ proc uvhs_initialize_runtime {} {
         set db_path [file normalize [file join [pwd] .. hw.dat]]
     }
     puts "INFO: loading runtime database $db_path"
+    set ::uvhs_db_path $db_path
     load_db -db $db_path
 
     config -connector
@@ -924,18 +1226,44 @@ proc uvhs_initialize_runtime {} {
 
     # A release database can lack sign-off defaults. In that case the replay
     # clock values already stored in the database remain active.
+    set has_default_clocks 1
     if {[catch {query -clock -default} clock_error]} {
+        set has_default_clocks 0
         puts "WARN: retaining database replay clocks: $clock_error"
     } else {
         config -clock -default
     }
-    # Keep clk5_p at the system sign-off frequency committed in this runtime DB.
-    # It varies with the partition and PnR result, so it must not be hard-coded.
+    set ::uvhs_has_default_clocks $has_default_clocks
+    # Keep clk5_p (and llc_clk_p when present) at the system sign-off
+    # frequencies committed in this runtime DB (or replay values when defaults
+    # are unavailable), and retain the DB's async-LLC mode for the session.
+    set init_clock_names [uvhs_query_clock_names]
+    set ::uvhs_is_async_llc [uvhs_is_async_llc_db $db_path $init_clock_names]
     config -clock -name clk6_p -frequency 50000000
-    set signoff_cpu_frequency [uvhs_query_default_clock_frequency clk5_p]
-    config -clock -name clk5_p -frequency $signoff_cpu_frequency
-    uvhs_configure_tmclk_from_cpu $signoff_cpu_frequency
-    config -clock -commit
+    set signoff_cpu_frequency [uvhs_resolve_clock_frequency clk5_p $has_default_clocks]
+    if {$::uvhs_is_async_llc} {
+        set signoff_llc_frequency [uvhs_resolve_clock_frequency llc_clk_p $has_default_clocks]
+        puts [format "INFO: setting llc_clk_p to %d Hz" $signoff_llc_frequency]
+        config -clock -name llc_clk_p -frequency $signoff_llc_frequency
+    }
+    if {[uvhs_clock_exists clk8_p]} {
+        set ::uvhs_signoff_tmclk_frequency \
+            [uvhs_resolve_clock_frequency clk8_p $has_default_clocks]
+        lassign [uvhs_plan_cpu_tmclk_pair $signoff_cpu_frequency $db_path $has_default_clocks] \
+            init_cpu_frequency init_tmclk_frequency init_ratio
+        config -clock -name clk5_p -frequency $init_cpu_frequency
+        puts [format "INFO: setting clk8_p to %d Hz from clk5_p %d Hz at %d:1" \
+            $init_tmclk_frequency $init_cpu_frequency $init_ratio]
+        config -clock -name clk8_p -frequency $init_tmclk_frequency
+        config -clock -commit
+        uvhs_verify_cpu_tmclk_pair $db_path $has_default_clocks $init_tmclk_frequency
+    } elseif {$::uvhs_is_async_llc} {
+        error "clk8_p is required in async-LLC mode"
+    } else {
+        puts "INFO: clk8_p is not present in this runtime DB; skipping TMCLK scaling"
+        config -clock -name clk5_p -frequency $signoff_cpu_frequency
+        config -clock -commit
+    }
     query -clock
 
     uvhs_hold_soc_for_download
