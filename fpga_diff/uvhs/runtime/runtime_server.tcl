@@ -272,6 +272,74 @@ proc uvhs_query_default_clock_frequency {clock} {
     return [lindex $frequencies 0]
 }
 
+set ::uvhs_min_clock_frequency 100000
+
+proc uvhs_query_clock_frequencies {} {
+    set freqs {}
+    foreach line [split [query -clock -tclobj] "\n"] {
+        set fields [regexp -all -inline {\S+} $line]
+        if {[llength $fields] >= 6 &&
+            [string is double -strict [lindex $fields 3]]} {
+            set clock [lindex $fields 4]
+            set hz [expr {round(double([lindex $fields 3]) * 1000000.0)}]
+            if {[dict exists $freqs $clock] && [dict get $freqs $clock] != $hz} {
+                error "expected one frequency for clock $clock, got [dict get $freqs $clock] and $hz"
+            }
+            dict set freqs $clock $hz
+        }
+    }
+    return $freqs
+}
+
+proc uvhs_capture_parent_clock {capture_clock global_clocks} {
+    if {$capture_clock eq ""} {
+        return ""
+    }
+    if {$capture_clock in $global_clocks} {
+        return $capture_clock
+    }
+    # Split hierarchical paths (including UVHS _UVin_ flattened segments) into
+    # complete identifiers so substrings like cqetmclk never alias tmclk.
+    set normalized [string map {"_UVin_" "/"} $capture_clock]
+    set raw_tokens [regexp -all -inline {[^./]+} $normalized]
+    for {set i [expr {[llength $raw_tokens] - 1}]} {$i >= 0} {incr i -1} {
+        set token [lindex $raw_tokens $i]
+        regsub {\[[0-9]+\]$} $token "" token
+        set parent ""
+        switch -exact -- $token {
+            clk5_p - SOC_CLK_CTRL - inter_soc_clk - difftest_ref_clk -
+            cpu_clk_src_i - dbg_clk_buf - ref_clk_i - axi_bus_clk - sys_clk_i {
+                set parent clk5_p
+            }
+            clk8_p - RTC_CLK_CTRL - inter_rtc_clk - tmclk - tmclk_buf {
+                set parent clk8_p
+            }
+            clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk -
+            gbus_host_clk {
+                set parent clk6_p
+            }
+            default {
+                if {[regexp {^(SOC|RTC)_CLK_CTRL_rep[0-9]+$} $token -> kind]} {
+                    set parent [expr {$kind eq "SOC" ? "clk5_p" : "clk8_p"}]
+                }
+            }
+        }
+        if {$parent ne ""} {
+            return [expr {$parent in $global_clocks ? $parent : ""}]
+        }
+    }
+    return ""
+}
+
+proc uvhs_gated_clock_frequency {gated_clock {clock_freqs ""}} {
+    if {$clock_freqs eq ""} { set clock_freqs [uvhs_query_clock_frequencies] }
+    set parent_clock [uvhs_capture_parent_clock $gated_clock [dict keys $clock_freqs]]
+    if {$parent_clock eq ""} {
+        error "unresolved parent clock for gated capture clock '$gated_clock'"
+    }
+    return [dict get $clock_freqs $parent_clock]
+}
+
 proc uvhs_query_clock_names {{default_only 0}} {
     set names {}
     if {$default_only} {
@@ -313,63 +381,73 @@ proc uvhs_clock_exists {clock} {
     return 0
 }
 
-proc uvhs_query_capture_rows {} {
-    set rows {}
-    set row ""
+proc uvhs_query_enabled_capture_stations {} {
+    set stations {}
+    set cur {}
     foreach line [split [query -capture -tclobj] "\n"] {
         set trimmed [string trim $line]
-        if {[regexp -nocase {^B[0-9]+(?:\.[Ff][0-9]+|[[:space:]]+F[0-9]+)[[:space:]]+} $trimmed]} {
-            if {$row ne ""} {
-                lappend rows $row
+        if {$trimmed eq "" || [regexp {^-+$} $trimmed] ||
+            [regexp {^(?:\[[0-9]{2}:[0-9]{2}:[0-9]{2}\]|INFO:|WARN:|WARNING:|ERROR:|Command:|Table\s+)} $trimmed]} {
+            if {[llength $cur]} { lappend stations $cur; set cur {} }
+            continue
+        }
+        if {[regexp -nocase {^B[0-9]+\.F[0-9]+(?:[[:space:]]|$)} $trimmed]} {
+            if {[llength $cur]} { lappend stations $cur; set cur {} }
+            set fields [regexp -all -inline {\S+} $trimmed]
+            if {[llength $fields] < 6 ||
+                ![regexp -nocase {^B[0-9]+\.F[0-9]+$} [lindex $fields 0]] ||
+                ![regexp -nocase {^(B[0-9]+)\.(F[0-9]+)$} [lindex $fields 1] -> board fpga_id] ||
+                ![string is integer -strict [lindex $fields 2]] ||
+                ![string is integer -strict [lindex $fields end]]} {
+                error "unsupported UVHS capture table row: $trimmed"
             }
-            set row $trimmed
-        } elseif {$row ne "" && $trimmed ne ""} {
-            # UVHS wraps long clock paths at the terminal width. The wrapped
-            # fragment is part of the same field and must be joined verbatim.
-            append row $trimmed
+            set en [string tolower [lindex $fields 3]]
+            if {$en in {no false 0 disable disabled} && [llength $fields] in {6 7}} {
+                continue
+            }
+            if {$en ni {yes true 1 enable enabled} || [llength $fields] != 7} {
+                error "unsupported UVHS capture table row: $trimmed"
+            }
+            set cur [list [string toupper "$board.$fpga_id"] [lindex $fields 5] [lindex $fields 6]]
+        } elseif {[llength $cur]} {
+            # UVHS wraps long Clock column values onto continuation lines while
+            # keeping the Signals count on the first line.
+            set cont [regexp -all -inline {\S+} $trimmed]
+            if {[llength $cont] == 1} {
+                lset cur 1 "[lindex $cur 1][lindex $cont 0]"
+            } else {
+                lappend stations $cur
+                set cur {}
+            }
         }
     }
-    if {$row ne ""} {
-        lappend rows $row
-    }
-    return $rows
+    if {[llength $cur]} { lappend stations $cur }
+    return $stations
 }
 
-proc uvhs_query_gated_clocks {} {
-    set global_clocks [uvhs_query_clock_names]
+proc uvhs_query_gated_clocks {{global_clocks ""}} {
+    if {$global_clocks eq ""} { set global_clocks [uvhs_query_clock_names] }
     set gated_clocks {}
-    foreach row [uvhs_query_capture_rows] {
-        set fields [regexp -all -inline {\S+} $row]
-        if {[llength $fields] < 6} {
-            continue
+    foreach station [uvhs_query_enabled_capture_stations] {
+        lassign $station _ clock _
+        if {$clock ne "" && $clock ni $global_clocks} {
+            lappend gated_clocks $clock
         }
-
-        set port_index 2
-        set enable_index 3
-        set enabled_values {yes true 1 enable enabled}
-        if {[regexp -nocase {^(B[0-9]+)\.(F[0-9]+)$} \
-                [lindex $fields 0] -> board fpga_id]} {
-            # Current UVHS objects print B0.F2 in the first two columns.
-        } elseif {[regexp -nocase {^B[0-9]+$} [lindex $fields 0]] &&
-                  [regexp -nocase {^F[0-9]+$} [lindex $fields 1]]} {
-            # Older UVHS Tcl objects print B0 and F2 separately.
-            set enabled_values {no false 0}
-        } else {
-            continue
-        }
-
-        if {![string is integer -strict [lindex $fields $port_index]] ||
-            [string tolower [lindex $fields $enable_index]] ni $enabled_values ||
-            ![string is integer -strict [lindex $fields end]]} {
-            continue
-        }
-        set clock [join [lrange $fields 5 end-1] ""]
-        if {$clock eq "" || [lsearch -exact $global_clocks $clock] >= 0} {
-            continue
-        }
-        lappend gated_clocks $clock
     }
     return [lsort -unique $gated_clocks]
+}
+
+proc uvhs_tmclk_cpu_ratio {} {
+    set raw 50
+    if {[info exists ::env(UVHS_TMCLK_CPU_RATIO)] &&
+        [string trim $::env(UVHS_TMCLK_CPU_RATIO)] ne ""} {
+        set raw [string trim $::env(UVHS_TMCLK_CPU_RATIO)]
+    }
+    set ratio [uvhs_parse_integer "TMCLK-to-CPU clock ratio" $raw]
+    if {$ratio <= 0} {
+        error "TMCLK-to-CPU clock ratio must be positive: $ratio"
+    }
+    return $ratio
 }
 
 proc uvhs_configure_tmclk_from_cpu {{cpu_frequency ""}} {
@@ -380,15 +458,7 @@ proc uvhs_configure_tmclk_from_cpu {{cpu_frequency ""}} {
     # Keep the CPU-to-TMCLK relationship stable across sign-off frequencies.
     # The environment variable remains available for controlled experiments,
     # while the normal Make/runtime path supplies the fixed 50:1 default.
-    set ratio_value 50
-    if {[info exists ::env(UVHS_TMCLK_CPU_RATIO)] &&
-        [string trim $::env(UVHS_TMCLK_CPU_RATIO)] ne ""} {
-        set ratio_value $::env(UVHS_TMCLK_CPU_RATIO)
-    }
-    set ratio [uvhs_parse_integer "TMCLK-to-CPU clock ratio" $ratio_value]
-    if {$ratio <= 0} {
-        error "TMCLK-to-CPU clock ratio must be positive: $ratio"
-    }
+    set ratio [uvhs_tmclk_cpu_ratio]
 
     if {$cpu_frequency eq ""} {
         set cpu_frequency [uvhs_query_clock_frequency clk5_p]
@@ -404,98 +474,189 @@ proc uvhs_configure_tmclk_from_cpu {{cpu_frequency ""}} {
     config -clock -name clk8_p -frequency $tmclk_frequency
 }
 
-proc uvhs_capture_station_counts {} {
-    set counts {}
-    foreach row [uvhs_query_capture_rows] {
-        set fields [regexp -all -inline {\S+} $row]
-        if {[llength $fields] < 5} {
-            continue
+proc uvhs_capture_station_parent_counts {global_clocks} {
+    set fpga_parent_counts {}
+    foreach station [uvhs_query_enabled_capture_stations] {
+        lassign $station fpga station_clock _
+        set parent_clock [uvhs_capture_parent_clock $station_clock $global_clocks]
+        if {$parent_clock eq ""} {
+            error [format \
+                "unresolved parent clock for enabled UHD capture station on %s: '%s'" \
+                $fpga $station_clock]
         }
-
-        set fpga ""
-        set port_index 2
-        set enable_index 3
-        set enabled_values {yes true 1 enable enabled}
-        if {[regexp -nocase {^(B[0-9]+)\.(F[0-9]+)$} \
-                [lindex $fields 1] -> board fpga_id]} {
-            set fpga [format "%s.%s" \
-                [string toupper $board] [string toupper $fpga_id]]
-        } elseif {[regexp -nocase {^B[0-9]+$} [lindex $fields 0]] &&
-                  [regexp -nocase {^F[0-9]+$} [lindex $fields 1]]} {
-            set fpga [format "%s.%s" \
-                [string toupper [lindex $fields 0]] \
-                [string toupper [lindex $fields 1]]]
-            # Older UVHS Tcl objects expose an isDisable field here.
-            set enabled_values {no false 0}
-        } else {
-            continue
-        }
-
-        if {![string is integer -strict [lindex $fields $port_index]] ||
-            [string tolower [lindex $fields $enable_index]] ni $enabled_values} {
-            continue
-        }
-        dict incr counts $fpga
+        set inner [expr {
+            [dict exists $fpga_parent_counts $fpga] ?
+                [dict get $fpga_parent_counts $fpga] : {}
+        }]
+        dict incr inner $parent_clock
+        dict set fpga_parent_counts $fpga $inner
     }
-    if {[dict size $counts] == 0} {
+    if {[dict size $fpga_parent_counts] == 0} {
         error "no enabled UHD capture stations found"
     }
-    return $counts
+    return $fpga_parent_counts
 }
 
 proc uvhs_restore_ila_clock {} {
-    if {![info exists ::uvhs_ila_original_clock_frequency]} {
+    if {![info exists ::uvhs_ila_original_clocks]} {
         return
     }
-    set clock $::uvhs_ila_clock
-    set frequency $::uvhs_ila_original_clock_frequency
-    if {[info exists ::uvhs_ila_adjusted_clock] && $::uvhs_ila_adjusted_clock} {
-        puts "INFO: restoring $clock to $frequency Hz"
-        config -clock -name $clock -frequency $frequency
+    set saved_clocks $::uvhs_ila_original_clocks
+    if {[info exists ::uvhs_ila_adjusted_clock] && $::uvhs_ila_adjusted_clock &&
+        [dict size $saved_clocks] > 0} {
+        puts "INFO: restoring ILA clocks: $saved_clocks"
+        dict for {clock frequency} $saved_clocks {
+            config -clock -name $clock -frequency $frequency
+        }
         config -clock -commit
+        set actual_freqs [uvhs_query_clock_frequencies]
+        dict for {clock expected_freq} $saved_clocks {
+            set actual_freq [dict get $actual_freqs $clock]
+            if {abs($actual_freq - $expected_freq) > 1} {
+                error [format \
+                    "incomplete ILA clock restore for %s: expected %d Hz, read back %d Hz" \
+                    $clock $expected_freq $actual_freq]
+            }
+        }
         query -clock
     }
-    unset -nocomplain ::uvhs_ila_clock ::uvhs_ila_original_clock_frequency
-    unset -nocomplain ::uvhs_ila_adjusted_clock
+    unset -nocomplain ::uvhs_ila_clock ::uvhs_ila_original_clocks ::uvhs_ila_adjusted_clock
 }
 
 proc uvhs_prepare_ila_clock {clock} {
     uvhs_restore_ila_clock
-    set original_frequency [uvhs_query_clock_frequency $clock]
-    set station_counts [uvhs_capture_station_counts]
-    set max_station_count 0
-    dict for {fpga station_count} $station_counts {
-        if {$station_count > $max_station_count} {
-            set max_station_count $station_count
+    set cur_freqs [uvhs_query_clock_frequencies]
+    set clock_names [dict keys $cur_freqs]
+    if {$clock ni $clock_names} {
+        error "unknown capture clock '$clock'; available clocks: $clock_names"
+    }
+    set fpga_parent_counts [uvhs_capture_station_parent_counts $clock_names]
+
+    # UVHS allows 102.336 Gbit/s per FPGA. Keep ten percent headroom and sum
+    # 512 * freq across every enabled station's actual parent clock per FPGA.
+    set bandwidth_limit 102336000000
+    set bandwidth_budget [expr {($bandwidth_limit * 9) / 10}]
+    set min_pll $::uvhs_min_clock_frequency
+    set throttleable_clocks {clk5_p clk8_p}
+    if {$clock ne "clk6_p" && $clock ni $throttleable_clocks} {
+        lappend throttleable_clocks $clock
+    }
+
+    set target_freqs $cur_freqs
+    dict for {fpga inner} $fpga_parent_counts {
+        set pinned {}
+        while {1} {
+            set fixed_bps 0
+            set var_bps 0
+            set var_parents {}
+            dict for {parent cnt} $inner {
+                set p_freq [dict get $target_freqs $parent]
+                set p_bps [expr {512 * $cnt * $p_freq}]
+                if {$parent in $throttleable_clocks &&
+                    $parent ni $pinned && $p_freq > $min_pll} {
+                    incr var_bps $p_bps
+                    lappend var_parents $parent
+                } else {
+                    incr fixed_bps $p_bps
+                }
+            }
+            if {($fixed_bps + $var_bps) <= $bandwidth_budget} {
+                break
+            }
+            if {$fixed_bps >= $bandwidth_budget || $var_bps <= 0} {
+                error [format \
+                    "UHD capture bandwidth on %s exceeds budget (%d bit/s fixed >= %d bit/s)" \
+                    $fpga $fixed_bps $bandwidth_budget]
+            }
+            set avail_bps [expr {$bandwidth_budget - $fixed_bps}]
+            set hit_floor 0
+            foreach parent $var_parents {
+                set p_freq [dict get $target_freqs $parent]
+                set scaled [expr {($p_freq * $avail_bps) / $var_bps}]
+                if {$scaled < $min_pll} {
+                    dict set target_freqs $parent $min_pll
+                    lappend pinned $parent
+                    set hit_floor 1
+                } elseif {$scaled < $p_freq} {
+                    dict set target_freqs $parent $scaled
+                }
+            }
+            if {!$hit_floor} {
+                break
+            }
         }
     }
 
-    # UVHS allows 102.336 Gbit/s per FPGA. Keep ten percent headroom for
-    # frequency rounding and runtime database differences.
-    set bandwidth_limit 102336000000
-    set target_frequency [expr {
-        ($bandwidth_limit * 9) / (10 * 512 * $max_station_count)
-    }]
-    set applied_frequency [expr {
-        $original_frequency < $target_frequency ?
-            $original_frequency : $target_frequency
-    }]
-    set ::uvhs_ila_clock $clock
-    set ::uvhs_ila_original_clock_frequency $original_frequency
-    set ::uvhs_ila_adjusted_clock [expr {
-        $applied_frequency < $original_frequency
-    }]
+    # Couple clk5_p and clk8_p across all FPGAs after per-FPGA bandwidth
+    # caps are computed so throttling on one FPGA never breaks the CPU:TMCLK
+    # ratio or drops either clock below the UVHS PLL floor.
+    if {"clk5_p" in $clock_names && "clk8_p" in $clock_names} {
+        set cpu_cap [dict get $target_freqs clk5_p]
+        set tmclk_cap [dict get $target_freqs clk8_p]
+        if {$cpu_cap != [dict get $cur_freqs clk5_p] ||
+            $tmclk_cap != [dict get $cur_freqs clk8_p]} {
+            set ratio [uvhs_tmclk_cpu_ratio]
+            set derived_tmclk [expr {($cpu_cap + ($ratio / 2)) / $ratio}]
+            if {$derived_tmclk <= $tmclk_cap} {
+                set final_cpu $cpu_cap
+                set final_tmclk $derived_tmclk
+            } else {
+                set final_tmclk $tmclk_cap
+                set lowered_cpu [expr {$final_tmclk * $ratio}]
+                set final_cpu [expr {$lowered_cpu < $cpu_cap ? $lowered_cpu : $cpu_cap}]
+            }
+            if {$final_cpu < $min_pll || $final_tmclk < $min_pll} {
+                error [format \
+                    "paired UHD throttling falls below UVHS %d Hz PLL minimum (clk5_p=%d Hz, clk8_p=%d Hz, ratio=%d)" \
+                    $min_pll $final_cpu $final_tmclk $ratio]
+            }
+            dict set target_freqs clk5_p $final_cpu
+            dict set target_freqs clk8_p $final_tmclk
+        }
+    }
 
-    puts "INFO: UHD capture stations per FPGA: $station_counts"
-    puts [format \
-        "INFO: UHD capture clock %s: signoff=%d Hz, limit=%d Hz, applied=%d Hz" \
-        $clock $original_frequency $target_frequency $applied_frequency]
+    set changed_targets {}
+    set saved_originals {}
+    dict for {cname t_freq} $target_freqs {
+        set c_freq [dict get $cur_freqs $cname]
+        if {$t_freq != $c_freq} {
+            dict set changed_targets $cname $t_freq
+            dict set saved_originals $cname $c_freq
+        }
+    }
+    if {([dict exists $changed_targets clk5_p] || [dict exists $changed_targets clk8_p]) &&
+        "clk5_p" in $clock_names && "clk8_p" in $clock_names} {
+        dict set saved_originals clk5_p [dict get $cur_freqs clk5_p]
+        dict set saved_originals clk8_p [dict get $cur_freqs clk8_p]
+    }
+
+    set ::uvhs_ila_clock $clock
+    set ::uvhs_ila_original_clocks $saved_originals
+    set ::uvhs_ila_adjusted_clock [expr {[dict size $changed_targets] > 0}]
+
+    puts "INFO: UHD capture stations per FPGA/parent: $fpga_parent_counts"
+    set result_freqs $cur_freqs
     if {$::uvhs_ila_adjusted_clock} {
-        config -clock -name $clock -frequency $applied_frequency
+        puts "INFO: UHD capture clock throttling plan: $changed_targets"
+        dict for {cname freq} $changed_targets {
+            config -clock -name $cname -frequency $freq
+        }
         config -clock -commit
+        set result_freqs [uvhs_query_clock_frequencies]
+        dict for {fpga inner} $fpga_parent_counts {
+            set actual_bps 0
+            dict for {parent cnt} $inner {
+                incr actual_bps [expr {512 * $cnt * [dict get $result_freqs $parent]}]
+            }
+            if {$actual_bps > $bandwidth_limit} {
+                error [format \
+                    "committed UHD capture bandwidth on %s (%d bit/s) exceeds %d bit/s hardware limit" \
+                    $fpga $actual_bps $bandwidth_limit]
+            }
+        }
         query -clock
     }
-    return $applied_frequency
+    return [dict get $result_freqs $clock]
 }
 
 proc uvhs_ila_arm {trigger_file position clock} {
@@ -516,11 +677,13 @@ proc uvhs_ila_arm {trigger_file position clock} {
     trigger -ini_check $trigger_file
     set status [catch {
         set capture_frequency [uvhs_prepare_ila_clock $clock]
-        set gated_clocks [uvhs_query_gated_clocks]
+        set clock_freqs [uvhs_query_clock_frequencies]
+        set gated_clocks [uvhs_query_gated_clocks [dict keys $clock_freqs]]
         puts "INFO: gated capture clocks from query -capture: $gated_clocks"
         foreach gated_clock $gated_clocks {
+            set gated_frequency [uvhs_gated_clock_frequency $gated_clock $clock_freqs]
             trigger -set -gatedclk $gated_clock \
-                -frequency $capture_frequency -polarity H
+                -frequency $gated_frequency -polarity H
         }
         trigger -set -condition $trigger_file -position $position
         capture -enable
