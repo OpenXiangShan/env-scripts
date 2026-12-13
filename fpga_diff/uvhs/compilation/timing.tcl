@@ -13,9 +13,23 @@ proc fpga_diff_top_port {name} {
     return $name
 }
 
-create_clock -name TMCLK -period 1000 [get_ports [fpga_diff_top_port clk8_p]]
+set fpga_diff_async_llc [expr {[uvhs::env_or_default UVHS_KMH_ASYNC_LLC 0] eq "1"}]
+set fpga_diff_cpu_period [expr {$fpga_diff_async_llc ? 20 : 40}]
+set fpga_diff_tmclk_ratio [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO 50]
+if {![regexp {^[1-9][0-9]*$} $fpga_diff_tmclk_ratio] || $fpga_diff_tmclk_ratio > 2147483647} {
+    error "UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got $fpga_diff_tmclk_ratio"
+}
+set fpga_diff_tmclk_period [expr {$fpga_diff_cpu_period * $fpga_diff_tmclk_ratio}]
+if {$fpga_diff_tmclk_period > 1000} {
+    set fpga_diff_tmclk_period 1000
+}
+
+create_clock -name TMCLK -period $fpga_diff_tmclk_period [get_ports [fpga_diff_top_port clk8_p]]
 create_clock -name ddr_ref_clk -period 12.5 [get_ports [fpga_diff_top_port clk7_p]]
-create_clock -name CPU_CLK_IN -period 40 [get_ports [fpga_diff_top_port clk5_p]]
+create_clock -name CPU_CLK_IN -period $fpga_diff_cpu_period [get_ports [fpga_diff_top_port clk5_p]]
+if {$fpga_diff_async_llc} {
+    create_clock -name LLC_CLK_IN -period 100 [get_ports [fpga_diff_top_port llc_clk_p]]
+}
 create_clock -name UART_CLK_IN -period 20 [get_ports [fpga_diff_top_port clk6_p]]
 create_clock -name jtag_vclk -period 83.333 [get_ports [fpga_diff_top_port JTAG_TCK]]
 # GBus builds do not define XS_XDMA_EP, so this port does not exist. UVHS
@@ -27,7 +41,11 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
 
 proc fpga_diff_set_async_clock_groups {} {
     set groups [list]
-    foreach clock {TMCLK ddr_ref_clk CPU_CLK_IN UART_CLK_IN jtag_vclk} {
+    set async_clocks {TMCLK ddr_ref_clk CPU_CLK_IN UART_CLK_IN jtag_vclk}
+    if {[llength [get_clocks -quiet LLC_CLK_IN]]} {
+        lappend async_clocks LLC_CLK_IN
+    }
+    foreach clock $async_clocks {
         set clks [get_clocks -quiet -include_generated_clocks $clock]
         if {[llength $clks]} {
             lappend groups -group $clks

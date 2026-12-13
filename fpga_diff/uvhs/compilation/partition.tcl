@@ -64,6 +64,14 @@ set uvhs_nocmisc_f2_children {
     syscnt
     time_source
 }
+set uvhs_async_llc [expr {[uvhs::env_or_default UVHS_KMH_ASYNC_LLC 0] eq "1"}]
+if {$uvhs_async_llc} {
+    # Keep syscnt and its RTC->LLC timer AsyncQueue with the slow SoC xbar on
+    # F0; XSTop's LLC->core clint_time_source/time_sink AsyncQueue stays
+    # colocated with the tiles on F2.
+    lappend uvhs_nocmisc_f0_anchors syscnt timer_time_source timer_time_sink
+    set uvhs_nocmisc_f2_children {}
+}
 set uvhs_config_path_names {
     core_def/CFG_AXI_bridge_i
     core_def/U_UVHS_FLASH_GBUS
@@ -77,6 +85,12 @@ set uvhs_host_path_names {
     core_def/U_CPU_TOP/u_XSTop/difftest_host
     core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
     core_def/U_CPU_TOP/u_XSTop/soc/time_sink
+}
+if {$uvhs_async_llc} {
+    lappend uvhs_host_path_names \
+        core_def/U_CPU_TOP/u_XSTop/soc/clint_time_source \
+        core_def/U_CPU_TOP/u_XSTop/difftest_commandCDC \
+        core_def/U_CPU_TOP/u_XSTop/difftest_statusCDC
 }
 if {$uvhs_hostif eq "XDMA"} {
     lappend uvhs_host_path_names core_def/xdma_ep_i
@@ -189,8 +203,88 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
                 [llength $uvhs_host_path_cells]]
         }
     }
-    set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
-        $uvhs_nocmisc_f0_cells]
+    if {$uvhs_async_llc} {
+        set uvhs_soc_prefix core_def/U_CPU_TOP/u_XSTop/soc/
+        set uvhs_tile_counts {}
+        foreach {uvhs_group_key uvhs_group_pattern uvhs_group_target} {
+            cores   core_with_l2*                   host
+            imsics  imsic_bus_tops*                 memory
+            sources downstreamCHI_chi_async_source_* host
+            sinks   downstreamCHI_chi_async_sink_*   host
+        } {
+            set uvhs_group_cells {}
+            foreach uvhs_cand [get_cells -quiet ${uvhs_soc_prefix}${uvhs_group_pattern} -filter !is_leaf] {
+                set uvhs_rel [string range $uvhs_cand [string length $uvhs_soc_prefix] end]
+                if {$uvhs_rel ne "" && [string first / $uvhs_rel] == -1} {
+                    lappend uvhs_group_cells $uvhs_cand
+                }
+            }
+            set uvhs_group_cells [lsort -unique $uvhs_group_cells]
+            if {![llength $uvhs_group_cells]} {
+                error "expected at least one cell matching ${uvhs_soc_prefix}${uvhs_group_pattern}"
+            }
+            dict set uvhs_tile_counts $uvhs_group_key [llength $uvhs_group_cells]
+            foreach uvhs_cand $uvhs_group_cells {
+                if {$uvhs_group_target eq "host"} {
+                    if {[lsearch -exact $uvhs_host_path_cells $uvhs_cand] < 0} {
+                        lappend uvhs_host_path_cells $uvhs_cand
+                    }
+                } else {
+                    if {[lsearch -exact $uvhs_memory_path_cells $uvhs_cand] < 0} {
+                        lappend uvhs_memory_path_cells $uvhs_cand
+                    }
+                }
+            }
+        }
+        set uvhs_core_count [dict get $uvhs_tile_counts cores]
+        foreach uvhs_group_key {imsics sources sinks} {
+            set uvhs_count [dict get $uvhs_tile_counts $uvhs_group_key]
+            if {$uvhs_count != $uvhs_core_count} {
+                error "mismatched async-LLC tile counts: cores=$uvhs_core_count $uvhs_group_key=$uvhs_count"
+            }
+        }
+        foreach uvhs_cdc_inst {difftest_cpu_rstn_sync llc_gate_enable_sync rtc_gate_enable_sync} {
+            set uvhs_cdc_cells [get_cells -quiet core_def/${uvhs_cdc_inst}]
+            if {![llength $uvhs_cdc_cells]} {
+                set uvhs_cdc_cells [get_cells -quiet core_def/${uvhs_cdc_inst}_UVin_*_reg*]
+            }
+            if {![llength $uvhs_cdc_cells]} {
+                error "expected ${uvhs_cdc_inst} cells on b0.f2"
+            }
+            set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_cdc_cells]
+        }
+
+        # Anchor the whole slow SoC hierarchy, including direct logic between
+        # its children, so the partitioner cannot route local paths via F2.
+        set uvhs_nocmisc_root [get_cells -quiet $uvhs_nocmisc_path]
+        if {[llength $uvhs_nocmisc_root] != 1} {
+            error "expected one nocMisc root, got [llength $uvhs_nocmisc_root]"
+        }
+        lappend uvhs_memory_path_cells [lindex $uvhs_nocmisc_root 0]
+        foreach domain {sysclk devclk} {
+            set uvhs_reset_cells [get_cells -quiet \
+                core_def/xilnx_crg_UVin_${domain}_rstn_UVin_*_reg*]
+            if {[llength $uvhs_reset_cells] != 4} {
+                error "expected four ${domain} reset synchronizer registers, got [llength $uvhs_reset_cells]"
+            }
+            set uvhs_config_path_cells [concat $uvhs_config_path_cells $uvhs_reset_cells]
+        }
+        set uvhs_sync_cells [get_cells -quiet core_def/inter_llc_rstn_sync]
+        if {[llength $uvhs_sync_cells] != 1} {
+            set uvhs_sync_cells [get_cells -quiet core_def/inter_llc_rstn_sync_UVin_*_reg*]
+            if {[llength $uvhs_sync_cells] != 4} {
+                error "expected inter_llc_rstn_sync cell or 4 registers, got [llength $uvhs_sync_cells]"
+            }
+        }
+        set uvhs_config_path_cells [concat $uvhs_config_path_cells $uvhs_sync_cells]
+        unset domain uvhs_reset_cells uvhs_soc_prefix uvhs_tile_counts \
+            uvhs_group_key uvhs_group_pattern uvhs_group_target uvhs_group_cells \
+            uvhs_cand uvhs_rel uvhs_core_count uvhs_count uvhs_cdc_inst \
+            uvhs_cdc_cells uvhs_sync_cells
+    } else {
+        set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
+            $uvhs_nocmisc_f0_cells]
+    }
     if {$uvhs_hostif eq "GBUS"} {
         # XDMA is not instantiated.  Require the GBus host cells that stay on F2.
         set uvhs_missing_gbus_host_cells {}
@@ -217,7 +311,11 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
     puts "INFO: nocMisc direct children on b0.f0: $uvhs_nocmisc_f0_names"
     puts "INFO: nocMisc direct children on b0.f2: $uvhs_nocmisc_f2_names"
     puts "INFO: constrain XiangShan host path to b0.f2: $uvhs_host_path_cells"
-    puts "INFO: keep the complete timer on b0.f0 and the RTC CDC path on b0.f2"
+    if {$uvhs_async_llc} {
+        puts "INFO: keep the timer and RTC->LLC CDC queue on b0.f0 and LLC->core CLINT CDC queue on b0.f2"
+    } else {
+        puts "INFO: keep the complete timer on b0.f0 and the RTC CDC path on b0.f2"
+    }
 } elseif {[llength $uvhs_xiangshan_cell]} {
     error "expected at most one XiangShan top cell, got [llength $uvhs_xiangshan_cell]"
 } else {
@@ -258,32 +356,50 @@ if {[info exists uvhs_memory_path_cells]} {
     puts "INFO: constrain XiangShan configuration path to b0.f0: $uvhs_config_path_cells"
 }
 if {[llength $uvhs_xiangshan_cell] == 1} {
-    set uvhs_clock_enable_net \
-        [get_nets -quiet {core_def/difftest_clock_gate_enable}]
-    if {[llength $uvhs_clock_enable_net] != 1} {
-        if {$uvhs_hostif eq "GBUS"} {
-            puts "WARNING: DiffTest clock-enable net is unavailable; skip explicit route"
-        } else {
-            error "expected one DiffTest clock-enable net, got [llength $uvhs_clock_enable_net]"
+    if {$uvhs_async_llc} {
+        set uvhs_llc_clock_enable_net \
+            [get_nets -quiet {core_def/llc_clock_gate_enable}]
+        if {[llength $uvhs_llc_clock_enable_net] != 1} {
+            set uvhs_llc_clock_enable_pin [get_pins -quiet \
+                {core_def/U_UVHS_UVW_AXI4_TO_DDR4/ddr4ip_dut_axi_aclk_en}]
+            if {[llength $uvhs_llc_clock_enable_pin] == 1} {
+                set uvhs_llc_clock_enable_net \
+                    [get_nets -quiet -of_objects $uvhs_llc_clock_enable_pin]
+            }
         }
+        if {[llength $uvhs_llc_clock_enable_net] != 1} {
+            error "expected one LLC clock-enable net, got [llength $uvhs_llc_clock_enable_net]"
+        }
+        assign_route -signals $uvhs_llc_clock_enable_net -path {b0.f2 b0.f0}
+        puts "INFO: constrain LLC clock enable to direct b0.f2-b0.f0 route"
     } else {
-        assign_route -signals $uvhs_clock_enable_net -path {b0.f2 b0.f0}
-        puts "INFO: constrain DiffTest clock enable to direct b0.f2-b0.f0 route"
-    }
+        set uvhs_clock_enable_net \
+            [get_nets -quiet {core_def/difftest_clock_gate_enable}]
+        if {[llength $uvhs_clock_enable_net] != 1} {
+            if {$uvhs_hostif eq "GBUS"} {
+                puts "WARNING: DiffTest clock-enable net is unavailable; skip explicit route"
+            } else {
+                error "expected one DiffTest clock-enable net, got [llength $uvhs_clock_enable_net]"
+            }
+        } else {
+            assign_route -signals $uvhs_clock_enable_net -path {b0.f2 b0.f0}
+            puts "INFO: constrain DiffTest clock enable to direct b0.f2-b0.f0 route"
+        }
 
-    set uvhs_syscnt_path core_def/U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt
-    set uvhs_syscnt_time_nets [concat \
-        [get_nets -quiet ${uvhs_syscnt_path}/time_0*] \
-        [get_nets -quiet ${uvhs_syscnt_path}/time_en]]
-    if {[llength $uvhs_syscnt_time_nets] != 65} {
-        if {$uvhs_hostif eq "GBUS"} {
-            puts "WARNING: syscnt time bus is unavailable/optimized (got [llength $uvhs_syscnt_time_nets]); skip explicit route"
+        set uvhs_syscnt_path core_def/U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt
+        set uvhs_syscnt_time_nets [concat \
+            [get_nets -quiet ${uvhs_syscnt_path}/time_0*] \
+            [get_nets -quiet ${uvhs_syscnt_path}/time_en]]
+        if {[llength $uvhs_syscnt_time_nets] != 65} {
+            if {$uvhs_hostif eq "GBUS"} {
+                puts "WARNING: syscnt time bus is unavailable/optimized (got [llength $uvhs_syscnt_time_nets]); skip explicit route"
+            } else {
+                error "expected 65 syscnt time nets, got [llength $uvhs_syscnt_time_nets]"
+            }
         } else {
-            error "expected 65 syscnt time nets, got [llength $uvhs_syscnt_time_nets]"
+            assign_route -signals $uvhs_syscnt_time_nets -path {b0.f2 b0.f0}
+            puts "INFO: constrain syscnt time bus to direct b0.f2-b0.f0 route"
         }
-    } else {
-        assign_route -signals $uvhs_syscnt_time_nets -path {b0.f2 b0.f0}
-        puts "INFO: constrain syscnt time bus to direct b0.f2-b0.f0 route"
     }
 }
 unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
@@ -300,4 +416,5 @@ unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
     uvhs_nocmisc_f2_cells uvhs_nocmisc_f2_names uvhs_nocmisc_cell \
     uvhs_nocmisc_relative uvhs_nocmisc_name \
     uvhs_xiangshan_cell uvhs_clock_enable_net uvhs_syscnt_path \
-    uvhs_syscnt_time_nets
+    uvhs_syscnt_time_nets uvhs_async_llc uvhs_nocmisc_root \
+    uvhs_llc_clock_enable_net uvhs_llc_clock_enable_pin
