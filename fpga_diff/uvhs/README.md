@@ -6,46 +6,15 @@ or JTAG commands.
 
 ## Optional GBus host interface
 
-XDMA remains the default DiffTest host interface. `DIFFTEST_HOSTIF=GBUS` is an
-additive UVHS compile-time option; it does not replace the XDMA endpoint, pinout,
-or IP export on the default path. The Vivado FPGA-Diff flow stays XDMA-only.
-RTL selects the exclusive host path with `` `ifdef DIFFTEST_HOST_GBUS `` /
-`` `elsif DIFFTEST_HOST_XDMA `` / `` `endif ``. `Makefile` maps
-`DIFFTEST_HOSTIF` to `DIFFTEST_HOST_DEFINE` and `uvhs_project` writes that
-define into the UVHS file list.
-
-The GBus build retains the shared `Difftest2AXIs` sender and buffers
-DiffTest output only in on-chip SRAM. Workload H2C converts GeneralBus AXI3
-writes into the existing DifftestMemCtrl AXI-stream engine.
-`dma_core_*` stays idle so the two hostifs remain exclusive owners of their
-inbound masters. The CPU memory hierarchy and physical DDR path remain
+XDMA remains the default DiffTest host interface (and Vivado stays XDMA-only).
+`DIFFTEST_HOSTIF=GBUS` is an additive UVHS compile-time option (`DIFFTEST_HOST_GBUS`
+vs `DIFFTEST_HOST_XDMA`) that instantiates `uvhs/common/uvhs_gbus_host_wrapper.sv`
+as `core_def/U_GBUS_HOST` on `b0.f2`, leaving `SimTop` and the physical DDR path
 unchanged.
 
-Host selection is not CPU-specific: the shared core instantiates either the
-XDMA endpoint or, for GBus, `uvhs/common/uvhs_gbus_host_wrapper.sv` as
-`core_def/U_GBUS_HOST`, and the only compile-time switch is
-`` `DIFFTEST_HOST_GBUS `` / `` `elsif DIFFTEST_HOST_XDMA ``. The GBus wrapper
-holds the C2H staging FIFO, the GeneralBD configuration bridge, both protected
-GBus endpoints, the AXI3-to-AXIS H2C converter, and the H2C AXIS CDC, so
-`core_def` keeps one DiffTest host instance for every CPU family and the
-generated `SimTop` RTL stays unchanged. The UVHS scripts name the wrapper
-hierarchy in their clock, payload, and partition paths.
+See [GBUS.md](GBUS.md) for the GBus architecture, build/run commands, register
+map, and troubleshooting.
 
-GBS1 is a register-drained SRAM window. Backpressure reaches the DiffTest
-sender and pauses the CPU while the host transport clock continues to run.
-The matching fpga-host selects the same GBS1 register-window protocol.
-
-GeneralBD local offsets are below; the host adds its config base (`0x1000`).
-
-| Local offset | GBS1 register |
-| --- | --- |
-| `0x1200` | present[31], frame error[30], draining[29], staged words[16:8], filling[7], FIFO data[6] |
-| `0x1204` | control: FILL=1, DRAIN=2 |
-| `0x1208` | ID `0x47425331` |
-| `0x2000..0x23fc` | SRAM data window |
-
-AXIS TLAST validates each 768-byte DiffTest range. The host dispatches complete
-96-byte records and preserves any partial record across SRAM windows.
 
 ## RTL Input
 
@@ -66,15 +35,20 @@ wrappers in `<work>/rtl/filelist.f`, which the UVHS frontend reads directly.
 
 ## GBus host paths
 
-The GBus C2H path uses the on-chip SRAM register window identified as GBS1.
+The GBus C2H path uses the on-chip dual-slot URAM DMA engine (`uvhs_gbus_z16` zero-mask compression).
 GBus H2C converts GeneralBus AXI3 writes into the existing DifftestMemCtrl
-AXI-stream engine; `H2CAXIs2Mem` ignores AXI addresses and writes physical DRAM from
-`0x80000000` using `HOST_IO_H2C_SIZE_MB`. The AXIS payload crosses from the
-free-running host clock to the gated CPU clock in `U_GBUS_H2C_CDC`. DiffTest
-C2H crosses the other way inside `U_GBUS_C2H_FIFO`. No DDR C2H ring,
-GBus-specific physical-DDR path, or 256-to-64 AXI converter is part of this
-flow. Host DMA offsets stay relative to the GeneralBus start address
-(`GBUS_DDR_BASE=0`).
+AXI-stream engine; `H2CAXIs2Mem` ignores AXI addresses and writes physical DRAM
+from `0x80000000` using `HOST_IO_H2C_SIZE_MB`. Both `HostEndpoint` (C2H) and
+`DifftestMemCtrl` (H2C) cross internally between the CPU/ref clock and
+`difftest_pcie_clock` (`gbus_host_clk`), so the GBus wrapper handles both AXIS
+streams directly in the `gbus_host_clk` domain and only bridges the GeneralBD
+AXI-Lite config BAR to `sys_clk_i`. GeneralBus port-0 reads go directly to
+`uvhs_gbus_c2h_dma` (serving `[0x0fb00000, 0x0fc00000)` and returning `DECERR`
+outside it), while port-0 writes go directly to `uvhs_gbus_axi_to_axis` (which
+enforces the H2C stream contract—rejecting non-INCR, narrow/oversize,
+unaligned, 4 KiB-crossing, partial-WSTRB, out-of-port, and aperture-overlapping
+writes with `SLVERR`). Host DMA offsets wrap inside `[0, 0x0fb00000)` below the
+C2H aperture.
 
 ## Build
 
@@ -120,9 +94,10 @@ orchestrator for repository Vivado IP, generated GeneralBus/GeneralBD
 checkpoints, and an external DDR checkpoint. The child
 `export_vivado_ip.tcl` must run inside Vivado because it uses project, IP, BD,
 and checkpoint commands. Owned GBus RTL lives in `uvhs/common` and is added to
-the UVHS file list only when `DIFFTEST_HOSTIF=GBUS`. AXIS and AXI-Lite clock
-crossing use `uvhs_async_fifo`, a Gray-pointer dual-clock FIFO that uvsyn infers
-as block RAM. The UVHS frontend cannot instantiate Xilinx XPM.
+the UVHS file list only when `DIFFTEST_HOSTIF=GBUS`. AXI-Lite config BAR clock
+crossing uses `uvhs_axilite_cdc_bridge` (`uvhs_async_fifo`, a Gray-pointer
+dual-clock FIFO that uvsyn infers as block RAM). The UVHS frontend cannot
+instantiate Xilinx XPM.
 
 `uvhs_backend` follows the vendor implementation sequence: clock inference and
 transformation, remap, partition, localization, system routing, FPGA PnR,
@@ -459,7 +434,7 @@ before the UVHS timing worker reads it.
 | --- | --- |
 | `uvhs.mk` | Build and runtime target wiring. |
 | `../tools/update_core_flist.sh` | Shared Vivado/UVHS RTL file-list entry point. GBus adds `uvhs/common`. |
-| `common/` | Owned GBus RTL: Gray-pointer async FIFO, AXI-to-AXIS, C2H SRAM FIFO, host/CPU AXIS CDC, AXI-Lite CDC, and GeneralBD bridge. |
+| `common/` | Owned GBus RTL: Gray-pointer async FIFO, AXI-Lite CDC, GeneralBD bridge, guarded AXI-to-AXIS H2C converter, dual-slot URAM C2H engine, Z16 zero-mask compressor, and host wrapper. |
 | `../tools/rtl_filelist_lib.sh` | Nested file-list parsing and path resolution. |
 | `../src/tcl/common/{blk_mem_gen_0,AXI_bridge,data_bridge,xdma_ep}.tcl` | Shared Vivado IP/BD generators used by UVHS IP export and Vivado project creation. `data_bridge` is exported for both host modes; only `xdma_ep` is XDMA-specific. |
 | `compilation/flow_common.tcl` | Shared UVHS path, environment, and source helpers. |

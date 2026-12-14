@@ -161,10 +161,10 @@ generate_uvhs_filelist() {
     required_modules+=(
       uvhs_async_fifo
       uvhs_axilite_cdc_bridge
-      uvhs_axis_async_fifo
       uvhs_gbus_axi_to_axis
-      uvhs_gbus_c2h_fifo
+      uvhs_gbus_c2h_dma
       uvhs_gbus_host_wrapper
+      uvhs_gbus_z16
       uvhs_generalbd_axilite_bridge
     )
   fi

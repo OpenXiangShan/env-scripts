@@ -1304,15 +1304,11 @@ wire [0:0]    br2cfg_wvalid;
       end
   end
 
-`ifdef DIFFTEST_HOST_GBUS
-  // GBus C2H has a real CPU-to-host async FIFO.  Do not combinationally AND
-  // the host-clock stream enable onto the CPU-clock AXIS handshake.
-  assign difftest_to_host_axis_tready = difftest_to_host_axis_tready_io;
-  assign difftest_to_host_axis_tvalid_io = difftest_to_host_axis_tvalid;
-`else
+  // Both XDMA and GBus run the SimTop AXIS boundary on difftest_pcie_clock
+  // (HostEndpoint and DifftestMemCtrl perform the CPU<->host clock crossing
+  // internally), so both paths share the same synchronous startup gate.
   assign difftest_to_host_axis_tready = difftest_to_host_axis_tready_io & difftest_stream_enable_pcie;
   assign difftest_to_host_axis_tvalid_io = difftest_to_host_axis_tvalid & difftest_stream_enable_pcie;
-`endif
 
 `ifdef DIFFTEST_HOST_GBUS
   // Optional GBus host interface.  The GBus protocol implementation lives in
@@ -1324,8 +1320,6 @@ wire [0:0]    br2cfg_wvalid;
       .sys_rstn                         (sys_rstn),
       .gbus_host_clk                    (gbus_host_clk),
       .rstn_sw4                         (rstn_sw4),
-      .inter_soc_clk                    (inter_soc_clk),
-      .inter_soc_sync_rstn              (inter_soc_sync_rstn),
       .cpu_rstn_pcie                    (cpu_rstn_pcie),
       .difftest_stream_enable_pcie      (difftest_stream_enable_pcie),
       .difftest_to_host_axis_tvalid_io  (difftest_to_host_axis_tvalid_io),
