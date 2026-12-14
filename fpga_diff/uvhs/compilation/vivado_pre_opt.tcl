@@ -112,15 +112,21 @@ if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
 }
 
 set fpga_diff_async_groups [list]
-set fpga_diff_async_clock_names {TMCLK ddr_ref_clk CPU_CLK_IN jtag_vclk pcie_ep_refclk}
+set fpga_diff_async_clock_names {TMCLK ddr_ref_clk CPU_CLK_IN jtag_vclk}
 if {[string toupper $fpga_diff_hostif] eq "GBUS"} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
+} else {
+    lappend fpga_diff_async_clock_names pcie_ep_refclk
 }
 foreach fpga_diff_clock $fpga_diff_async_clock_names {
-    lappend fpga_diff_async_groups -group \
-        [get_clocks -include_generated_clocks $fpga_diff_clock]
+    set fpga_diff_clks [get_clocks -quiet -include_generated_clocks $fpga_diff_clock]
+    if {[llength $fpga_diff_clks]} {
+        lappend fpga_diff_async_groups -group $fpga_diff_clks
+    }
 }
-set_clock_groups -asynchronous {*}$fpga_diff_async_groups
+if {[llength $fpga_diff_async_groups] >= 4} {
+    set_clock_groups -asynchronous {*}$fpga_diff_async_groups
+}
 
 # The XDMA IP creates a 1 MHz pre-PERST clock on this BUFG_GT. It is an
 # independent primary clock imported with the XDMA DCP, so it is not included
