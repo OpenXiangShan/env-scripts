@@ -44,6 +44,7 @@ SERVER_POOL = [
     "node040",
     "node041",
     "node042",
+    "node064",
     "open06",
     "open07",
     "open08",
