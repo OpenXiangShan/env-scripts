@@ -1027,6 +1027,7 @@ def persist_gift_result(
     timezone_name: str,
     result: Mapping[str, Any],
     config: Optional[Mapping[str, Any]] = None,
+    delivery_history: Optional[Dict[str, Any]] = None,
 ) -> None:
     root = Path(root_dir).resolve()
     settings = gift_settings(config)
@@ -1034,12 +1035,15 @@ def persist_gift_result(
     history = load_gift_history(path, timezone_name)
     applied = apply_gift_result(history, result)
     write_gift_history(history, path)
-    if not applied:
-        return
     delivery_path = _configured_path(data, "delivery_history", DEFAULT_DELIVERY_HISTORY, root)
-    delivery = load_delivery_history(delivery_path, timezone_name)
+    # deliver() writes this same history object again after the release; update
+    # it in place so the final write cannot restore the pre-award inventory.
+    delivery = (delivery_history if delivery_history is not None
+                else load_delivery_history(delivery_path, timezone_name))
     remaining = result.get("inventory")
     if not isinstance(remaining, Mapping):
+        if not applied:
+            return
         remaining = resolve_gift_inventory(settings, delivery)
         for award in result.get("awards") or []:
             if not isinstance(award, Mapping):
@@ -2281,7 +2285,8 @@ def run_workday_delivery(
                 if snapshot is not None:
                     history["last_successful_stars"] = snapshot
                 if gift_result.get("date"):
-                    persist_gift_result(data, root, timezone_name, gift_result, config)
+                    persist_gift_result(data, root, timezone_name, gift_result, config,
+                                         delivery_history=history)
         except (ConfigError, DingTalkError, OSError, ValueError) as exc:
             errors.append(f"{layer}: {exc}")
             attempt[f"{layer}_status"] = "failed"
