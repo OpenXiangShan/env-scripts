@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tb_script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+tb_native_cli="$tb_script_dir/.private/teambition/bin/teambition-cli"
+if [[ -x "$tb_native_cli" ]]; then
+  exec "$tb_script_dir/with-keyring" "$tb_native_cli" \
+    --config "$tb_script_dir/.private/teambition/config.json" "$@"
+fi
+exec "$tb_script_dir/with-keyring" \
+  npx --yes @tng/teambition-mcp-cli@0.3.3 \
+  --config "$tb_script_dir/.private/teambition/config.json" "$@"
