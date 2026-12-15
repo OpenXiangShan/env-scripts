@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tb_script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+tb_private_dir="$tb_script_dir/.private/teambition"
+umask 077
+mkdir -p "$tb_private_dir/data" "$tb_private_dir/control"
+chmod 700 "$tb_script_dir/.private" "$tb_private_dir" "$tb_private_dir/data" "$tb_private_dir/control"
+
+exec 9>"$tb_private_dir/keyring.lock"
+if ! flock -w 5 9; then
+  echo 'Another Teambition command is running; retry after it finishes.' >&2
+  exit 1
+fi
+
+python3 - "$tb_private_dir/unlock-key" "$tb_private_dir/config.json" <<'PY'
+import os
+import secrets
+import sys
+
+path = sys.argv[1]
+try:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+except FileExistsError:
+    os.chmod(path, 0o600)
+else:
+    with os.fdopen(fd, "w") as file:
+        file.write(secrets.token_urlsafe(64) + "\n")
+
+try:
+    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+except FileExistsError:
+    pass
+else:
+    with os.fdopen(fd, "w") as file:
+        file.write("{}\n")
+PY
+
+export XDG_DATA_HOME="$tb_private_dir/data"
+export TB_KEYRING_CONTROL_DIR="$tb_private_dir/control"
+export TB_KEYRING_UNLOCK_FILE="$tb_private_dir/unlock-key"
+export npm_config_cache="$tb_private_dir/npm-cache"
+exec env -u GNOME_KEYRING_CONTROL dbus-run-session -- bash -c '
+  set -euo pipefail
+  # Only dbus-run-session owns the command lock; daemons must not inherit it.
+  exec 9>&-
+  tb_session_control=$(mktemp -d "$TB_KEYRING_CONTROL_DIR/session.XXXXXX")
+  # Keep the Unix socket path short even in deeply nested checkouts.
+  (
+    cd "$TB_KEYRING_CONTROL_DIR"
+    exec gnome-keyring-daemon --foreground --unlock --components=secrets \
+      --control-directory "${tb_session_control##*/}" \
+      < "$TB_KEYRING_UNLOCK_FILE" > /dev/null
+  ) &
+  tb_keyring_pid=$!
+  cleanup_keyring() {
+    kill "$tb_keyring_pid" 2>/dev/null || true
+    wait "$tb_keyring_pid" 2>/dev/null || true
+    rmdir "$tb_session_control" 2>/dev/null || true
+  }
+  trap cleanup_keyring EXIT
+  gdbus wait --session --timeout 5 org.freedesktop.secrets
+  "$@"
+' tb-keyring "$@"

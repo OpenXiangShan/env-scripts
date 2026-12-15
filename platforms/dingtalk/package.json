@@ -1,0 +1,16 @@
+{
+  "name": "dingtalk-doc-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local stdio MCP server for DingTalk Docs, backed by the official dws CLI",
+  "bin": {
+    "dingtalk-doc-mcp": "server.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

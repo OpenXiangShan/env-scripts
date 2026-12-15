@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+if [[ "${1:-}" == -h || "${1:-}" == --help || -n "${YUQUE_PERSONAL_TOKEN:-}" || -n "${YUQUE_TOKEN_FILE:-}" ]]; then
+  exec "$script_dir/yuque.py" "$@"
+fi
+
+profile="${YUQUE_PROFILE:-token-1}"
+case "$profile" in
+  token-1|token-2) ;;
+  *)
+    echo "Unsupported YUQUE_PROFILE '$profile'. Use token-1 or token-2." >&2
+    exit 2
+    ;;
+esac
+
+credentials_file="$script_dir/../.private/yuque/credentials.json"
+if [[ ! -r "$credentials_file" ]]; then
+  echo "Yuque credentials are missing. Run: $script_dir/set-token.sh $profile" >&2
+  exit 1
+fi
+
+export YUQUE_CREDENTIALS_FILE="$credentials_file"
+export YUQUE_PROFILE="$profile"
+exec "$script_dir/yuque.py" "$@"

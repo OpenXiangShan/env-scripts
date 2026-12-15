@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "DingTalk Docs": {
+      "type": "streamable-http",
+      "url": "https://mcp-gw.dingtalk.com/server/<SERVER_ID>?key=<YOUR_KEY>"
+    }
+  }
+}

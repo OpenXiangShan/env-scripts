@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -eu
+
+PLATFORM_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+PRIVATE_DIR="$PLATFORM_DIR/../.private/onedrive"
+CONFIG_FILE="$PRIVATE_DIR/rclone.conf"
+
+umask 077
+mkdir -p "$PRIVATE_DIR"
+chmod 700 "$PRIVATE_DIR"
+if [[ -f "$CONFIG_FILE" ]]; then
+  chmod 600 "$CONFIG_FILE"
+fi
+
+if [[ -n "${RCLONE_BIN:-}" ]]; then
+  RCLONE_EXEC=$RCLONE_BIN
+elif [[ -x "$PRIVATE_DIR/bin/rclone" ]]; then
+  RCLONE_EXEC="$PRIVATE_DIR/bin/rclone"
+elif command -v rclone >/dev/null 2>&1; then
+  RCLONE_EXEC=$(command -v rclone)
+else
+  printf 'rclone is required. Install it or set RCLONE_BIN to its executable path.\n' >&2
+  exit 127
+fi
+
+export RCLONE_CONFIG="$CONFIG_FILE"
+if "$RCLONE_EXEC" "$@"; then
+  RCLONE_STATUS=0
+else
+  RCLONE_STATUS=$?
+fi
+
+if [[ -f "$CONFIG_FILE" ]]; then
+  chmod 600 "$CONFIG_FILE"
+fi
+exit "$RCLONE_STATUS"

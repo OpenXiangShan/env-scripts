@@ -1,0 +1,5 @@
+**/.private/
+**/.env
+**/.env.*
+**/*.token
+**/__pycache__/
