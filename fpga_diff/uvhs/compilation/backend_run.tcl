@@ -162,6 +162,15 @@ foreach {clock_name master_name cell_name} {
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
 }
 
+if {$fpga_diff_async_llc eq "1"} {
+    set rtc_gated_clock [get_clocks -quiet RTC_GATED_CLK]
+    if {[llength $rtc_gated_clock] != 1} {
+        error "expected exactly one RTC_GATED_CLK in async-LLC mode, got: $rtc_gated_clock"
+    }
+    config_clock -localize $rtc_gated_clock
+    puts "INFO: configured RTC_GATED_CLK for clock localization across F0/F2"
+}
+
 # The GBus protected IPs mark sysbus payload data bits with LAST_VALUE
 # metadata.  Those ports are payload data, not clock inputs.  UVHS must be
 # told to ignore this vendor annotation *before* infer_clock; applying the

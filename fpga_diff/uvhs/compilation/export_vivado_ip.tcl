@@ -115,7 +115,7 @@ proc run_synthesis {run_name jobs} {
 
     set status [get_property STATUS $run]
     puts "INFO: $run_name status: $status"
-    if {![string match "*Complete*" $status]} {
+    if {![string match "*Complete*" $status] && ![string match "*cached IP results*" $status]} {
         error "$run_name did not complete: $status"
     }
     return $run

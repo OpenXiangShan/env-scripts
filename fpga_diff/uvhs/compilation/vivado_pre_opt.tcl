@@ -300,10 +300,10 @@ if {$fpga_diff_has_llc_clk} {
             difftest_statusCDC  CPU_CLK_IN
         } {
             set pfx "*/U_CPU_TOP/u_XSTop/${inst}"
-            set s_val [fpga_diff_collect_seq_cells [list "${pfx}/sourceValue_reg*"]]
-            set s_req [fpga_diff_collect_seq_cells [list "${pfx}/request_reg*"]]
-            set d_val [fpga_diff_collect_seq_cells [list "${pfx}/destValue_reg*"]]
-            set d_req [fpga_diff_collect_seq_cells [list "${pfx}/reqSync_0_reg*"]]
+            set s_val [fpga_diff_collect_seq_cells [list "${pfx}/sourceValue_reg*" "${pfx}_UVin_sourceValue_reg*"]]
+            set s_req [fpga_diff_collect_seq_cells [list "${pfx}/request_reg*" "${pfx}_UVin_request_reg*"]]
+            set d_val [fpga_diff_collect_seq_cells [list "${pfx}/destValue_reg*" "${pfx}_UVin_destValue_reg*"]]
+            set d_req [fpga_diff_collect_seq_cells [list "${pfx}/reqSync_0_reg*" "${pfx}_UVin_reqSync_0_reg*"]]
             if {![llength $s_val] || ![llength $s_req] || ![llength $d_val] || ![llength $d_req]} {
                 error "missing StableUIntCDC endpoints for $inst"
             }
@@ -320,6 +320,16 @@ if {$fpga_diff_has_llc_clk} {
             fpga_diff_constrain_gray_bus_skew $label [list \
                 "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/h2c/fifo/${dst_name}_reg*" \
                 "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/*h2c*fifo*${dst_name}_reg*"] 6
+        }
+
+        # 5-bit Gray pointers of CPU-to-Host C2H AsyncClockFIFO.
+        foreach {label dst_name} {
+            {difftest_host/diff2axis/fifo wrPtrGray->wrPtrGraySync_0} wrPtrGraySync_0
+            {difftest_host/diff2axis/fifo rdPtrGray->rdPtrGraySync_0} rdPtrGraySync_0
+        } {
+            fpga_diff_constrain_gray_bus_skew $label [list \
+                "*/U_CPU_TOP/u_XSTop/difftest_host/diff2axis/fifo/${dst_name}_reg*" \
+                "*/U_CPU_TOP/u_XSTop/difftest_host/*diff2axis*fifo*${dst_name}_reg*"] 5
         }
 
         # 4-bit Gray credit pointers of rtc_clk_en_cdc.
@@ -358,9 +368,9 @@ if {$fpga_diff_has_llc_clk} {
                 rxrsp_flit  snk asyncQSource_rxrsp_flit     src asyncQSink_rxrsp_flit     1 1
                 rxdat_flit  snk asyncQSource_rxdat_flit     src asyncQSink_rxdat_flit     1 1
                 rxsnp_flit  snk asyncQSource_rxsnp_flit     src asyncQSink_rxsnp_flit     1 1
-                rxrsp_lcrdv src asyncQBitSource_rxrsp_lcrdv snk asyncQBitSink_rxrsp_lcrdv 0 1
-                rxdat_lcrdv src asyncQBitSource_rxdat_lcrdv snk asyncQBitSink_rxdat_lcrdv 0 1
-                rxsnp_lcrdv src asyncQBitSource_rxsnp_lcrdv snk asyncQBitSink_rxsnp_lcrdv 0 1
+                rxrsp_lcrdv src asyncQBitSource_rxrsp_lcrdv snk asyncQBitSink_rxrsp_lcrdv 0 0
+                rxdat_lcrdv src asyncQBitSource_rxdat_lcrdv snk asyncQBitSink_rxdat_lcrdv 0 0
+                rxsnp_lcrdv src asyncQBitSource_rxsnp_lcrdv snk asyncQBitSink_rxsnp_lcrdv 0 0
                 txreq_lcrdv snk asyncQBitSource_txreq_lcrdv src asyncQBitSink_txreq_lcrdv 0 0
                 txrsp_lcrdv snk asyncQBitSource_txrsp_lcrdv src asyncQBitSink_txrsp_lcrdv 0 0
                 txdat_lcrdv snk asyncQBitSource_txdat_lcrdv src asyncQBitSink_txdat_lcrdv 0 0

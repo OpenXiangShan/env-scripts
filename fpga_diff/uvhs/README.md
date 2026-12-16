@@ -116,7 +116,7 @@ experiments. `UVHS_EXPORT_IP_FORCE=1` regenerates cached Vivado and generalBus
 IP. `uvhs_clean` removes only the selected work directory and refuses to run
 while its runtime session is active.
 
-The default topology keeps the XiangShan CHI/CMN memory path, configuration
+The default topology keeps the XiangShan CHI/LLC memory path, configuration
 bridge, runtime flash interface, syscfg, and boot ROM with user DDR on B0/F0.
 The physical UV_FMCH_FLASH USB-UART remains on B0/F1, while the core, DiffTest
 endpoint, and XDMA host path stay on B0/F2. The timer source/sink CDC boundary
