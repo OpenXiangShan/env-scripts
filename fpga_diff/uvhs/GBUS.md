@@ -71,6 +71,43 @@ make -C env-scripts/fpga_diff uvhs_halt_soc uvhs_runtime_stop \
 | `GBUS_BOARD` / `GBUS_FPGA` | `0` / `2` | Target board and FPGA hosting `U_GBUS_HOST` (`B0.F2`) |
 | `GBUS_TIMING` | `0` | Set `1` to print H2C/C2H timing and wire efficiency summary |
 
+## 3.5 Remote Relay (`fpga-gbus-relay`, Recommended for Weak Runtime Hosts)
+
+When the UVHS runtime host has limited single-thread CPU performance for
+FastREF/ForkREF checking, direct remote `libuvgbus.so` TCP transfers are
+serialized by stop-and-wait RPCs (~50 MB/s over 1GbE). Instead, run
+`fpga-gbus-relay` locally on the UVHS runtime host (`127.0.0.1`, linking
+`libuvgbus.so`) to stream MASK-COL compressed packets over TCP to a standard
+XDMA/relay `fpga-host` on a stronger compute host (which requires **no**
+`libuvgbus.so` dependency).
+
+All commands can be dispatched from the compute host via `relay_host_env`
+(see [tools/relay/README.md](../tools/relay/README.md)):
+
+```sh
+# Run on the compute host after write_bitstream / write_flash / reset_cpu:
+eval "$(make -s -C env-scripts/fpga_diff relay_host_env \
+  FPGA_BACKEND=uvhs DIFFTEST_HOSTIF=GBUS CPU=kmh BIND_UART=0 \
+  XDMA_RELAY_BOARD=hejian-runtime \
+  XDMA_RELAY_DAEMON=/path/to/fpga-gbus-relay \
+  XDMA_RELAY_LISTEN=<compute-ipv4> XDMA_RELAY_PORT=55273)"
+trap "${FPGA_HOST_CLEANUP_CMD:-:}" EXIT
+/path/to/fpga-host -i <workload.bin> --ref-mode fork --diff <nemu.so> ...
+```
+
+For manual two-host invocation (shared `0600` token file on both hosts):
+
+```sh
+# 1. Compute host (standard DIFFTEST_HOSTIF=XDMA fpga-host, starts listening):
+XDMA_RELAY_LISTEN=<compute-ipv4> XDMA_RELAY_PORT=55273 \
+  XDMA_RELAY_TOKEN_FILE=/dev/shm/relay.tok XDMA_RELAY_COMPRESSED_POOL=1 \
+  ./fpga-host -i <workload.bin> --ref-mode fork --diff <nemu.so> ...
+
+# 2. UVHS runtime host (connects to local 127.0.0.1 daemon & compute host):
+./fpga-gbus-relay --connect <compute-ipv4> --port 55273 \
+  --token-file /dev/shm/relay.tok --gbus-host 127.0.0.1 --board 0 --fpga 2
+```
+
 ## 4. C2H Register Map
 
 `uvhs_gbus_host_wrapper` subtracts fixed base `0x1000`: Config BAR maps to

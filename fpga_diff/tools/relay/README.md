@@ -1,27 +1,43 @@
-# Remote XDMA relay
+# Remote DiffTest Relay (XDMA & GBus)
 
-The optional DiffTest XDMA relay lets a compute host run fpga-host and its
-reference checkers while another machine owns the physical XDMA endpoint.
-Build the companion daemon with make fpga-xdma-relay in DiffTest (no generated
-CPU profile required), and install it on the board host. The compute executable
-must also include the matching relay implementation.
+When the FPGA board or UVHS runtime machine has limited single-thread CPU
+performance for FastREF/ForkREF checking, the optional relay offloads
+`fpga-host` and its NEMU reference checkers to a stronger compute host while
+keeping physical board I/O local to the board/runtime machine.
 
-Use the separate `relay_host_env` target on the compute host. Only
-`XDMA_RELAY_BOARD` is required; the other settings have these defaults and can
-be overridden through environment variables:
+- **XDMA (`DIFFTEST_HOSTIF=XDMA`)**: builds `fpga-xdma-relay` via
+  `make fpga-xdma-relay` in DiffTest (no generated CPU profile or vendor SDK
+  required).
+- **GBus (`DIFFTEST_HOSTIF=GBUS`)**: builds `fpga-gbus-relay` via
+  `make fpga-gbus-relay` in DiffTest. Only `fpga-gbus-relay` on the UVHS
+  runtime machine links `libuvgbus.so` to pull local `127.0.0.1` C2H slots at
+  full speed; the compute-side `fpga-host` is a standard XDMA/relay build with
+  zero `libuvgbus.so` dependency.
 
-    XDMA_RELAY_BOARD=<xdma-board-ssh-alias>
-    XDMA_RELAY_DAEMON=fpga-xdma-relay
-    XDMA_RELAY_LISTEN=  # derive the compute IPv4 address from SSH
+Use `relay_host_env` on the compute host so all commands (daemon launch, token
+exchange, BAR/H2C/C2H transport, and teardown) are orchestrated from the
+compute host without manually running commands on both machines. Only
+`XDMA_RELAY_BOARD` is required; defaults can be overridden via environment
+variables:
+
+    DIFFTEST_HOSTIF=XDMA          # or GBUS
+    XDMA_RELAY_BOARD=<board-ssh-alias>
+    XDMA_RELAY_DAEMON=fpga-xdma-relay  # defaults to fpga-gbus-relay for GBUS
+    XDMA_RELAY_LISTEN=            # derive compute IPv4 from SSH
     XDMA_RELAY_PORT=55273
-    XDMA_RELAY_ZSTD=1
+    XDMA_RELAY_ZSTD=1             # MASK-COL/ZSTD compression on by default
+    XDMA_RELAY_COMPRESSED_POOL=1  # C1-Lite compressed slab pool on by default
+    GBUS_HOST=127.0.0.1           # GBUS only: local runtime daemon address
+    GBUS_BOARD=0                  # GBUS only: target board index
+    GBUS_FPGA=2                   # GBUS only: target FPGA hosting U_GBUS_HOST
 
-Evaluate relay_host_env output and register FPGA_HOST_CLEANUP_CMD as the
-exit trap, as shown below. XDMA_RELAY_BOARD selects only the physical XDMA
-machine. FPGA_RUNTIME continues to select programming, DDR/ILA control, and
-optional UART; these endpoints may be the same machine but are independent.
-Use BIND_UART=0 if UART is already captured separately. Both Vivado and UVHS
-relay_host_env support the relay; DIFFTEST_HOSTIF must be XDMA.
+Evaluate `relay_host_env` output and register `FPGA_HOST_CLEANUP_CMD` as the
+exit trap, as shown below. `XDMA_RELAY_BOARD` selects the machine owning the
+XDMA PCIe card or UVHS GBus runtime daemon. `FPGA_RUNTIME` continues to select
+programming, DDR/ILA control, and optional UART; these endpoints may be the
+same machine (e.g., `hejian-runtime` for UVHS GBus) or independent.
+Use `BIND_UART=0` if UART is already captured separately. Both Vivado (XDMA)
+and UVHS (XDMA or GBUS) support `relay_host_env`.
 
 By default both hosts use the compute IPv4 address reported by the board's
 `SSH_CONNECTION`. Set `XDMA_RELAY_LISTEN` to a reachable compute IPv4 address
@@ -69,10 +85,19 @@ wraps the existing backend-neutral `host_env` target and composes its cleanup
 hook. Vivado/UVHS targets and their UART, ILA and DDR setup do not depend on
 relay. `XDMA_RELAY_BOARD` is required for the explicit relay target.
 
-For combined runtime and relay setup, run from `fpga_diff`:
+For combined runtime and relay setup, run from `fpga_diff` on the compute host:
 
-    eval "$(make -s relay_host_env FPGA_BACKEND=uvhs CPU=boom BIND_UART=0 \
+    # XDMA relay example (e.g., S2C VU19P board host -> compute host)
+    eval "$(make -s relay_host_env FPGA_BACKEND=uvhs CPU=kmh BIND_UART=0 \
       XDMA_RELAY_BOARD=fpga XDMA_RELAY_DAEMON=/opt/difftest/fpga-xdma-relay \
       XDMA_RELAY_LISTEN=192.0.2.10 XDMA_RELAY_PORT=55273)"
+    trap "${FPGA_HOST_CLEANUP_CMD:-:}" EXIT
+    /path/to/fpga-host ...
+
+    # UVHS GBus relay example (hejian-runtime GBus -> compute host)
+    eval "$(make -s relay_host_env FPGA_BACKEND=uvhs DIFFTEST_HOSTIF=GBUS \
+      CPU=kmh BIND_UART=0 XDMA_RELAY_BOARD=hejian-runtime \
+      XDMA_RELAY_DAEMON=/path/to/fpga-gbus-relay \
+      XDMA_RELAY_LISTEN=172.38.11.131 XDMA_RELAY_PORT=55273)"
     trap "${FPGA_HOST_CLEANUP_CMD:-:}" EXIT
     /path/to/fpga-host ...
