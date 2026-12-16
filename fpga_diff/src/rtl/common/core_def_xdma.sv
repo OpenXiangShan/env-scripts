@@ -1262,11 +1262,25 @@ wire [0:0]    br2cfg_wvalid;
 
   wire difftest_pcie_clock;
 `ifdef DIFFTEST_HOST_GBUS
-  // GBus has no XDMA user-clock output.  The DiffTest host-side protocol and
-  // the UVHS GeneralBD/GENERALBUS endpoints are synchronous to the always-on
-  // GBus host/user interface clock: use the real always-running UVHS host
-  // clock (dev_clk_i/clk6_p), not the gated CPU clock or infer_clock output.
-  wire gbus_host_clk = dev_clk_i;
+  // Dedicated 100 MHz GBus host clock derived from 80 MHz DDR refclk (clk7_p),
+  // paired with an async-assert, sync-release reset gated by MMCM lock.
+  wire gbus_host_clk;
+  wire gbus_clk_locked;
+  gbus_clk_wiz u_gbus_clk_wiz (
+      .clk_in1  (ddr_clk_p),
+      .resetn   (rstn_sw4),
+      .clk_out1 (gbus_host_clk),
+      .locked   (gbus_clk_locked)
+  );
+  wire gbus_rstn_async = rstn_sw4 & gbus_clk_locked;
+  (* ASYNC_REG = "TRUE" *) reg [2:0] gbus_rstn_sync_ff = 3'b000;
+  always @(posedge gbus_host_clk or negedge gbus_rstn_async) begin
+      if (!gbus_rstn_async)
+          gbus_rstn_sync_ff <= 3'b000;
+      else
+          gbus_rstn_sync_ff <= {gbus_rstn_sync_ff[1:0], 1'b1};
+  end
+  wire gbus_rstn = gbus_rstn_sync_ff[2];
   assign difftest_pcie_clock = gbus_host_clk;
 `endif
   assign sys_rstn_io = sys_rstn & ~io_host_reset;
@@ -1328,10 +1342,10 @@ wire [0:0]    br2cfg_wvalid;
   // shared core keeps one DiffTest host instance for every CPU family.  XDMA
   // and GBus stay compile-time exclusive owners of their inbound masters.
   uvhs_gbus_host_wrapper U_GBUS_HOST (
-      .sys_clk_i                        (ref_clk_i),
+      .sys_clk_i                        (difftest_ref_clk),
       .sys_rstn                         (sys_rstn),
       .gbus_host_clk                    (gbus_host_clk),
-      .rstn_sw4                         (rstn_sw4),
+      .rstn_sw4                         (gbus_rstn),
       .cpu_rstn_pcie                    (cpu_rstn_pcie),
       .difftest_stream_enable_pcie      (difftest_stream_enable_pcie),
       .difftest_to_host_axis_tvalid_io  (difftest_to_host_axis_tvalid_io),

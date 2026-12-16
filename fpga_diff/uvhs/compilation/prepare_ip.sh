@@ -241,3 +241,16 @@ require_stub_port "$ddr_stub" \
 echo "INFO: verified UVHS DDR DCP AXI data width: $ddr_width"
 python3 "$script_dir/verify_ddr_ip.py" "$ddr_ecc" "$ddr_stub" \
   "$work_dir/rtl/soc/uvw_axi4_to_ddr4.dcp"
+
+ddr_pblock=$work_dir/script/uvw_axi4_to_ddr4_pblock.tcl
+carve_src=$script_dir/ddr_pblock_carve.tcl
+require_file "$carve_src"
+carve_marker="DDR and system-bus pblocks do not both exist"
+if ! grep -qF "$carve_marker" "$ddr_pblock"; then
+  printf '\n' >>"$ddr_pblock"
+  cat "$carve_src" >>"$ddr_pblock"
+fi
+grep -qF "$carve_marker" "$ddr_pblock" || {
+  echo "ERROR: failed to append DDR pblock carve to $ddr_pblock" >&2
+  exit 1
+}
