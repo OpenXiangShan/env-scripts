@@ -5,8 +5,12 @@ UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
 DDR_ECC ?= 1
-# KMH is the XiangShan target; keep the larger CPU profile enabled by default.
-UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl)
+# KMH is the XiangShan target and keeps probe_kmh.tcl enabled by default.
+# Non-KMH DUTs (e.g. NutShell, BOOM, NanHu) default to a single-FPGA b0.f2
+# topology with user DDR on b0.F2_FMC3 (the slot UHD capture otherwise claims),
+# so probes default to empty; set UVHS_PROBE_TCL explicitly to fall DDR back to
+# b0.F0_FMC0 and enable UHD capture.
+UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,)
 UVHS_PROBE_PATH := $(if $(strip $(UVHS_PROBE_TCL)),$(abspath $(UVHS_PROBE_TCL)),)
 UVHS_DDR_AXI_WIDTH := $(if $(filter nutshell,$(CPU)),64,256)
 UVHS_WORK_DIR := $(ENV_SCRIPTS_HOME)/$(PRJ_NAME)
@@ -18,6 +22,9 @@ UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
 UVHS_KMH_ASYNC_LLC ?= 0
+# Default CPU_CLK_IN period (ns): 10 ns (100 MHz) for single-FPGA non-KMH DUTs,
+# 20 ns (50 MHz) for async-LLC KMH, and 40 ns (25 MHz) for synchronous KMH.
+UVHS_CPU_CLK_PERIOD ?= $(if $(filter kmh xiangshan,$(CPU)),$(if $(filter 1,$(UVHS_KMH_ASYNC_LLC)),20,40),10)
 # Leave backend async-LLC mode empty unless the caller explicitly overrode it,
 # so standalone uvhs_backend adopts the mode recorded by uvhs_frontend while
 # still rejecting an explicit conflicting override.
@@ -69,7 +76,8 @@ UVHS_FLOW_ENV = \
 	UVHS_KEEP_FPGAS="$(UVHS_KEEP_FPGAS)" \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
 	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
-	UVHS_KMH_ASYNC_LLC="$(UVHS_KMH_ASYNC_LLC)"
+	UVHS_KMH_ASYNC_LLC="$(UVHS_KMH_ASYNC_LLC)" \
+	UVHS_CPU_CLK_PERIOD="$(UVHS_CPU_CLK_PERIOD)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
 	uvhs_frontend uvhs_backend uvhs_clean uvhs_write_bitstream \
