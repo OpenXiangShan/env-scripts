@@ -155,5 +155,23 @@ uvhs::start_frontend_shell_compat
 synthesize_design -parallel_option frontend
 save_working_space
 uvhs::register_runtime_memory hw.dat $ddr_inst_path
+set fpga_diff_async_llc [uvhs::env_or_default UVHS_KMH_ASYNC_LLC 0]
+if {$fpga_diff_async_llc ni {0 1}} {
+    error "UVHS_KMH_ASYNC_LLC must be 0 or 1, got '$fpga_diff_async_llc'"
+}
+set fpga_diff_async_llc_file [file join hw.dat fpga_diff_async_llc]
+set fpga_diff_async_llc_fp [open $fpga_diff_async_llc_file w]
+puts $fpga_diff_async_llc_fp $fpga_diff_async_llc
+close $fpga_diff_async_llc_fp
+puts "INFO: recorded frontend UVHS_KMH_ASYNC_LLC=$fpga_diff_async_llc in $fpga_diff_async_llc_file"
+set fpga_diff_tmclk_ratio [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO 50]
+if {![regexp {^[1-9][0-9]*$} $fpga_diff_tmclk_ratio] || $fpga_diff_tmclk_ratio > 2147483647} {
+    error "UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got '$fpga_diff_tmclk_ratio'"
+}
+set fpga_diff_ratio_file [file join hw.dat fpga_diff_tmclk_ratio]
+set fpga_diff_ratio_fp [open $fpga_diff_ratio_file w]
+puts $fpga_diff_ratio_fp $fpga_diff_tmclk_ratio
+close $fpga_diff_ratio_fp
+puts "INFO: recorded frontend UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio in $fpga_diff_ratio_file"
 puts "UVHS_FRONTEND_SUCCESS"
 exit

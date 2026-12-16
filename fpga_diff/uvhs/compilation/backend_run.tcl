@@ -5,6 +5,69 @@
 source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
 set_working_space hw.dat
 
+set fpga_diff_async_llc_file [file join hw.dat fpga_diff_async_llc]
+set fpga_diff_ratio_file [file join hw.dat fpga_diff_tmclk_ratio]
+
+# Trust only the frontend metadata stamps saved inside hw.dat with the
+# synthesized netlist; do not fall back to mutable rtl/filelist.f, which a
+# standalone uvhs_project invocation can regenerate independently of hw.dat.
+if {![file isfile $fpga_diff_async_llc_file]} {
+    error "missing frontend metadata stamp $fpga_diff_async_llc_file; rerun uvhs_frontend"
+}
+set fpga_diff_async_llc_fp [open $fpga_diff_async_llc_file r]
+set fpga_diff_frontend_async_llc [string trim [read $fpga_diff_async_llc_fp]]
+close $fpga_diff_async_llc_fp
+if {$fpga_diff_frontend_async_llc ni {0 1}} {
+    error "recorded frontend UVHS_KMH_ASYNC_LLC must be 0 or 1, got '$fpga_diff_frontend_async_llc'"
+}
+
+if {![file isfile $fpga_diff_ratio_file]} {
+    error "missing frontend metadata stamp $fpga_diff_ratio_file; rerun uvhs_frontend"
+}
+set fpga_diff_ratio_fp [open $fpga_diff_ratio_file r]
+set fpga_diff_frontend_ratio [string trim [read $fpga_diff_ratio_fp]]
+close $fpga_diff_ratio_fp
+if {![regexp {^[1-9][0-9]*$} $fpga_diff_frontend_ratio] || $fpga_diff_frontend_ratio > 2147483647} {
+    error "recorded frontend UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got '$fpga_diff_frontend_ratio'"
+}
+
+set fpga_diff_backend_env_async_llc [uvhs::env_or_default UVHS_KMH_ASYNC_LLC ""]
+if {$fpga_diff_backend_env_async_llc ne "" &&
+    $fpga_diff_backend_env_async_llc ni {0 1}} {
+    error "UVHS_KMH_ASYNC_LLC must be 0 or 1, got '$fpga_diff_backend_env_async_llc'"
+}
+if {$fpga_diff_backend_env_async_llc ne "" &&
+    $fpga_diff_backend_env_async_llc ne $fpga_diff_frontend_async_llc} {
+    error [format \
+        "backend UVHS_KMH_ASYNC_LLC=%s does not match frontend mode %s recorded in %s" \
+        $fpga_diff_backend_env_async_llc $fpga_diff_frontend_async_llc \
+        $fpga_diff_async_llc_file]
+}
+
+set fpga_diff_backend_env_ratio [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO ""]
+if {$fpga_diff_backend_env_ratio ne "" &&
+    (![regexp {^[1-9][0-9]*$} $fpga_diff_backend_env_ratio] || $fpga_diff_backend_env_ratio > 2147483647)} {
+    error "UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got '$fpga_diff_backend_env_ratio'"
+}
+if {$fpga_diff_backend_env_ratio ne "" &&
+    $fpga_diff_backend_env_ratio ne $fpga_diff_frontend_ratio} {
+    error [format \
+        "backend UVHS_TMCLK_CPU_RATIO=%s does not match frontend ratio %s recorded in %s" \
+        $fpga_diff_backend_env_ratio $fpga_diff_frontend_ratio \
+        $fpga_diff_ratio_file]
+}
+
+set fpga_diff_async_llc $fpga_diff_frontend_async_llc
+set fpga_diff_tmclk_ratio $fpga_diff_frontend_ratio
+if {$fpga_diff_async_llc eq "1" &&
+    [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] ne "XDMA"} {
+    error "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA"
+}
+set ::env(UVHS_KMH_ASYNC_LLC) $fpga_diff_async_llc
+set ::env(UVHS_TMCLK_CPU_RATIO) $fpga_diff_tmclk_ratio
+puts "INFO: using frontend/backend UVHS_KMH_ASYNC_LLC=$fpga_diff_async_llc (from $fpga_diff_async_llc_file)"
+puts "INFO: using frontend/backend UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio (from $fpga_diff_ratio_file)"
+
 set_parallel_option -max_threads 4 -max_processes 8 -label fpga
 
 set_option time.auto_clock_config true
@@ -81,6 +144,7 @@ create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
 
 foreach {clock_name master_name cell_name} {
     SOC_GATED_CLK CPU_CLK_IN core_def/SOC_CLK_CTRL_UVin_bufgce_1
+    LLC_GATED_CLK LLC_CLK_IN core_def/LLC_CLK_CTRL_UVin_bufgce_1
     RTC_GATED_CLK TMCLK      core_def/RTC_CLK_CTRL_UVin_bufgce_1
 } {
     set master_clock [get_clocks -quiet $master_name]
@@ -96,6 +160,15 @@ foreach {clock_name master_name cell_name} {
     }
     create_generated_clock -add -name $clock_name \
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
+}
+
+if {$fpga_diff_async_llc eq "1"} {
+    set rtc_gated_clock [get_clocks -quiet RTC_GATED_CLK]
+    if {[llength $rtc_gated_clock] != 1} {
+        error "expected exactly one RTC_GATED_CLK in async-LLC mode, got: $rtc_gated_clock"
+    }
+    config_clock -localize $rtc_gated_clock
+    puts "INFO: configured RTC_GATED_CLK for clock localization across F0/F2"
 }
 
 # The GBus protected IPs mark sysbus payload data bits with LAST_VALUE
@@ -225,5 +298,13 @@ compile_fpga -parallel_option fpga -runOnly -explore
 report_path -max_path 100
 report_system_performance
 commit_runtime_data
+set fpga_diff_async_llc_fp [open $fpga_diff_async_llc_file w]
+puts $fpga_diff_async_llc_fp $fpga_diff_async_llc
+close $fpga_diff_async_llc_fp
+puts "INFO: recorded build UVHS_KMH_ASYNC_LLC=$fpga_diff_async_llc in $fpga_diff_async_llc_file"
+set fpga_diff_ratio_fp [open $fpga_diff_ratio_file w]
+puts $fpga_diff_ratio_fp $fpga_diff_tmclk_ratio
+close $fpga_diff_ratio_fp
+puts "INFO: recorded build UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio in $fpga_diff_ratio_file"
 puts "UVHS_BACKEND_SUCCESS"
 exit

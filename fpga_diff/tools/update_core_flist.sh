@@ -15,6 +15,19 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fpga_diff_dir=$(cd -- "$script_dir/.." && pwd)
 source "$script_dir/rtl_filelist_lib.sh"
 
+module_has_port() {
+  local file=$1
+  local module_name=$2
+  local port_name=$3
+  [[ -f $file ]] || return 1
+  awk -v mod="$module_name" -v port="$port_name" '
+    !in_mod && $0 ~ "^[[:space:]]*module[[:space:]]+" mod "([[:space:]#(]|$)" { in_mod = 1 }
+    in_mod && $0 ~ ("(^|[^A-Za-z0-9_])" port "([^A-Za-z0-9_]|$)") { found = 1; exit 0 }
+    in_mod && $0 ~ /\);/ { exit 1 }
+    END { exit(found ? 0 : 1) }
+  ' "$file"
+}
+
 generate_vivado_filelist() {
   local core_dir=$1
   local output=$2
@@ -36,6 +49,12 @@ generate_vivado_filelist() {
   find "$core_dir" -path "$core_dir/rtl/verification" -prune -o \
     -type f \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
     -print | LC_ALL=C sort > "$tmp_dir/cpu_files"
+  local top_file
+  while IFS= read -r top_file; do
+    if module_has_port "$top_file" "$top_module" io_llc_async_clock; then
+      rtl_flist_fail "Vivado flow does not support async-LLC RTL with io_llc_async_clock in $top_file"
+    fi
+  done < <(grep -E "/${top_module}\.s?v$" "$tmp_dir/cpu_files" || true)
   : > "$tmp_dir/rtl_files"
   : > "$tmp_dir/rtl_include_dirs"
   if ((${#rtl_flist_files[@]})); then
@@ -76,6 +95,22 @@ generate_uvhs_filelist() {
   local hostif=${DIFFTEST_HOSTIF:-XDMA}
   [[ $hostif == XDMA || $hostif == GBUS ]] ||
     rtl_flist_fail "DIFFTEST_HOSTIF must be XDMA or GBUS: $hostif"
+  local async_llc=${UVHS_KMH_ASYNC_LLC:-0}
+  [[ $async_llc == 0 || $async_llc == 1 ]] ||
+    rtl_flist_fail "UVHS_KMH_ASYNC_LLC must be 0 or 1: $async_llc"
+  if [[ $async_llc == 1 ]]; then
+    [[ $cpu == kmh ]] ||
+      rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 requires CPU=kmh: $cpu"
+    [[ $hostif == XDMA ]] ||
+      rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA: $hostif"
+    [[ ${NO_DIFF:-0} != 1 ]] ||
+      rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 does not support NO_DIFF=1"
+    local tmclk_ratio=${UVHS_TMCLK_CPU_RATIO:-50}
+    if ! [[ $tmclk_ratio =~ ^[1-9][0-9]*$ ]] ||
+       ! (( ${#tmclk_ratio} < 10 || (${#tmclk_ratio} == 10 && 10#$tmclk_ratio <= 2147483647) )); then
+      rtl_flist_fail "UVHS_TMCLK_CPU_RATIO must be an integer in [1, 2147483647]: $tmclk_ratio"
+    fi
+  fi
 
   core_dir=$(realpath -e -- "$core_dir")
   work_dir=$(realpath -e -- "$work_dir")
@@ -114,6 +149,15 @@ generate_uvhs_filelist() {
     if [[ $cpu == kmh ]] &&
       grep -Eq '^[[:space:]]*(input|output)[[:space:]].*dma_awready' "$core_rtl_dir/SimTop.sv"; then
       printf '+define+CONFIG_SIMTOP_HAS_DMA\n'
+    fi
+    if [[ $async_llc == 1 ]]; then
+      module_has_port "$core_rtl_dir/SimTop.sv" SimTop io_llc_async_clock ||
+        rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 requires io_llc_async_clock in $core_rtl_dir/SimTop.sv"
+      printf '+define+UVHS_KMH_ASYNC_LLC\n'
+      printf '+define+UVHS_TMCLK_CPU_RATIO=%s\n' "$tmclk_ratio"
+    elif [[ $cpu == kmh ]] &&
+      module_has_port "$core_rtl_dir/SimTop.sv" SimTop io_llc_async_clock; then
+      rtl_flist_fail "UVHS_KMH_ASYNC_LLC=0 cannot use async-LLC RTL with io_llc_async_clock in $core_rtl_dir/SimTop.sv; set UVHS_KMH_ASYNC_LLC=1"
     fi
 
     printf '+incdir+%s\n' "$core_dir" "$core_rtl_dir"
@@ -157,6 +201,9 @@ generate_uvhs_filelist() {
     kmh|nutshell) required_modules=(SimTop) ;;
     nanhu) required_modules=(XlnFpgaTop) ;;
   esac
+  if [[ $async_llc == 1 ]]; then
+    required_modules+=(clk_en_cdc rtc_clk_en_cdc)
+  fi
   if [[ $hostif == GBUS ]]; then
     required_modules+=(
       uvhs_async_fifo
