@@ -44,6 +44,12 @@ UVHS_RUNTIME_PID_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.pid
 UVHS_RUNTIME_READY_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.ready
 UVHS_RUNTIME_LOG := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.log
 UVHS_RUNTIME_TIMEOUT ?= 600
+# Select the Flash generalBus endpoint when a second host generalBus exists on F2.
+# For KMH or probe-enabled non-KMH GBus builds, Flash lives on f0 while host GBus
+# lives on f2; single-FPGA non-KMH GBus builds place both on f2 and can disambiguate
+# with UVHS_FLASH_INSTANCE.
+UVHS_FLASH_FPGA ?= $(if $(and $(filter GBUS,$(DIFFTEST_HOSTIF)),$(or $(filter kmh xiangshan,$(CPU)),$(strip $(UVHS_PROBE_TCL)))),f0,)
+UVHS_FLASH_INSTANCE ?=
 # Derive clk8_p from the sign-off clk5_p runtime frequency.
 UVHS_TMCLK_CPU_RATIO ?= 50
 # Leave backend/runtime ratio empty unless the caller explicitly overrode it,
@@ -67,6 +73,8 @@ UVHS_TOOL_ENV = \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
+	UVHS_FLASH_FPGA="$(UVHS_FLASH_FPGA)" \
+	UVHS_FLASH_INSTANCE="$(UVHS_FLASH_INSTANCE)" \
 	UVSHELL_EXEC_NAME="$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh"
 
 UVHS_FLOW_ENV = \
@@ -128,7 +136,7 @@ uvhs_preflight: check_project_name
 		fi; \
 		if [[ "$(UVHS_KMH_ASYNC_LLC)" == 1 ]]; then \
 			[[ "$(CPU)" == kmh ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 requires CPU=kmh, got $(CPU)" >&2; exit 1; }; \
-			[[ "$(DIFFTEST_HOSTIF)" == XDMA ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA, got $(DIFFTEST_HOSTIF)" >&2; exit 1; }; \
+			[[ "$(DIFFTEST_HOSTIF)" == XDMA || "$(DIFFTEST_HOSTIF)" == GBUS ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA or GBUS, got $(DIFFTEST_HOSTIF)" >&2; exit 1; }; \
 			[[ "$(NO_DIFF)" != 1 ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 does not support NO_DIFF=1" >&2; exit 1; }; \
 		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
@@ -153,7 +161,8 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
 
 uvhs_project: uvhs_prepare
-	NO_DIFF="$(NO_DIFF)" UVHS_KMH_ASYNC_LLC="$(UVHS_KMH_ASYNC_LLC)" \
+	NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+		UVHS_KMH_ASYNC_LLC="$(UVHS_KMH_ASYNC_LLC)" \
 		UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \

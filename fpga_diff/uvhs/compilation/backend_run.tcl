@@ -91,8 +91,8 @@ set fpga_diff_async_llc $fpga_diff_frontend_async_llc
 set fpga_diff_tmclk_ratio $fpga_diff_frontend_ratio
 set fpga_diff_probe_enabled $fpga_diff_frontend_probe
 if {$fpga_diff_async_llc eq "1" &&
-    [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] ne "XDMA"} {
-    error "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA"
+    [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] ni {XDMA GBUS}} {
+    error "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA or GBUS"
 }
 set ::env(UVHS_KMH_ASYNC_LLC) $fpga_diff_async_llc
 set ::env(UVHS_TMCLK_CPU_RATIO) $fpga_diff_tmclk_ratio
@@ -126,6 +126,12 @@ create_design -name test
 read_netlist
 link_design
 uvhs::source_required partition.tcl
+set fpga_diff_flash_fpga [expr {[info exists uvhs_ddr_on_f2] && $uvhs_ddr_on_f2 ? "f2" : "f0"}]
+set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
+set fpga_diff_flash_fpga_fp [open $fpga_diff_flash_fpga_file w]
+puts $fpga_diff_flash_fpga_fp $fpga_diff_flash_fpga
+close $fpga_diff_flash_fpga_fp
+puts "INFO: recorded Flash generalBus FPGA=$fpga_diff_flash_fpga in $fpga_diff_flash_fpga_file"
 report_resource -depth 4
 
 instrument_design
@@ -148,26 +154,16 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
     create_clock -name XDMA_AXI_ACLK -period $xdma_axi_clock_period \
         $xdma_axi_clock_pin
 } else {
-    # GBus has no XDMA user-clock output.  The fpga-host/GBus protocol and
-    # both protected GBus IPs are driven by the explicit UVHS host clock
-    # UART_CLK_IN (clk6_p/dev_clk_i), not the gated CPU clock and not a clock
-    # inferred from the compatibility shell.
-    # Do not create a second primary clock on a black-box input: doing so makes
-    # the same host net appear as two unrelated clocks and lets infer_clock
-    # rediscover the old pseudo-XDMA clock.
-    set gbus_host_clock_pins [get_pins -quiet {
-        core_def/U_GBUS_HOST/U_GBUS_GENERALBD/i_clk
-        core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/dut_axi_aclk
-    }]
-    if {[llength $gbus_host_clock_pins] != 2} {
-        error "required GBus host clock pins not found: $gbus_host_clock_pins"
+    set gbus_clk_out [get_pins -quiet core_def/u_gbus_clk_wiz/clk_out1]
+    if {[llength $gbus_clk_out] != 1} {
+        error "required GBus clock wizard output not found"
     }
-    set gbus_host_clock [get_clocks -quiet UART_CLK_IN]
-    if {[llength $gbus_host_clock] != 1} {
-        error "required host clock UART_CLK_IN not found for GBus: $gbus_host_clock"
-    }
-    puts "INFO: GBus host clock pins use explicit UART_CLK_IN (clk6_p/dev_clk_i): $gbus_host_clock_pins"
-
+    create_clock -name GBUS_HOST_CLK -period 10.0 $gbus_clk_out
+    set fpga_diff_gbus_clk_file [file join hw.dat fpga_diff_gbus_host_clk_hz]
+    set fpga_diff_gbus_clk_fp [open $fpga_diff_gbus_clk_file w]
+    puts $fpga_diff_gbus_clk_fp 100000000
+    close $fpga_diff_gbus_clk_fp
+    puts "INFO: created GBUS_HOST_CLK (10.0 ns / 100 MHz) on $gbus_clk_out"
 }
 
 set ddr_ui_clock_pin [get_pins -quiet \

@@ -45,7 +45,7 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
 
 proc fpga_diff_set_async_clock_groups {} {
     set groups [list]
-    set async_clocks {TMCLK ddr_ref_clk CPU_CLK_IN UART_CLK_IN jtag_vclk}
+    set async_clocks {TMCLK CPU_CLK_IN UART_CLK_IN jtag_vclk}
     if {[llength [get_clocks -quiet LLC_CLK_IN]]} {
         lappend async_clocks LLC_CLK_IN
     }
@@ -55,11 +55,24 @@ proc fpga_diff_set_async_clock_groups {} {
             lappend groups -group $clks
         }
     }
-    set pcie_clocks [concat \
-        [get_clocks -quiet -include_generated_clocks pcie_ep_refclk] \
-        [get_clocks -quiet XDMA_AXI_ACLK]]
-    if {[llength $pcie_clocks]} {
-        lappend groups -group [lsort -unique $pcie_clocks]
+    if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+        set ddr_gbus_clocks [lsort -unique [concat \
+            [get_clocks -quiet -include_generated_clocks ddr_ref_clk] \
+            [get_clocks -quiet -include_generated_clocks GBUS_HOST_CLK]]]
+        if {[llength $ddr_gbus_clocks]} {
+            lappend groups -group $ddr_gbus_clocks
+        }
+    } else {
+        set ddr_clocks [get_clocks -quiet -include_generated_clocks ddr_ref_clk]
+        if {[llength $ddr_clocks]} {
+            lappend groups -group $ddr_clocks
+        }
+        set pcie_clocks [concat \
+            [get_clocks -quiet -include_generated_clocks pcie_ep_refclk] \
+            [get_clocks -quiet XDMA_AXI_ACLK]]
+        if {[llength $pcie_clocks]} {
+            lappend groups -group [lsort -unique $pcie_clocks]
+        }
     }
     if {[llength $groups] >= 4} {
         set_clock_groups -asynchronous {*}$groups

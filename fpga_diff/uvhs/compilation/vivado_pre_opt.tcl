@@ -104,6 +104,8 @@ foreach {label patterns} {
         */core_def/difftest_sys_rstn_sync_UVin_*_reg*
         */core_def/difftest_cpu_rstn_sync/*_reg*
         */core_def/difftest_cpu_rstn_sync_UVin_*_reg*
+        */core_def/gbus_rstn_sync_ff_reg*
+        */core_def/gbus_sys_rstn_sync_ff_reg*
         */core_def/llc_gate_enable_sync/*sync*_reg*
         */core_def/llc_gate_enable_sync_UVin_*sync*_reg*
         */core_def/rtc_gate_enable_sync/*sync*_reg*
@@ -165,12 +167,13 @@ if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
 }
 
 set fpga_diff_async_groups [list]
-set fpga_diff_async_clock_names {TMCLK ddr_ref_clk CPU_CLK_IN jtag_vclk}
+set fpga_diff_async_clock_names {TMCLK CPU_CLK_IN jtag_vclk}
 set fpga_diff_has_llc_clk [expr {[llength [get_clocks -quiet LLC_CLK_IN]] > 0}]
+set fpga_diff_has_gbus_clk [expr {[llength [get_clocks -quiet GBUS_HOST_CLK]] > 0}]
 if {$fpga_diff_has_llc_clk} {
     lappend fpga_diff_async_clock_names LLC_CLK_IN
 }
-if {$fpga_diff_has_llc_clk || [string toupper $fpga_diff_hostif] eq "GBUS"} {
+if {$fpga_diff_has_llc_clk || $fpga_diff_has_gbus_clk || [string toupper $fpga_diff_hostif] eq "GBUS"} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
 }
 if {[string toupper $fpga_diff_hostif] ne "GBUS"} {
@@ -181,6 +184,14 @@ foreach fpga_diff_clock $fpga_diff_async_clock_names {
     if {[llength $fpga_diff_group_clocks]} {
         lappend fpga_diff_async_groups -group $fpga_diff_group_clocks
     }
+}
+# Keep ddr_ref_clk and GBus MMCM clocks (clk_out1_gbus_clk_wiz / GBUS_HOST_CLK)
+# in one combined group so generated clocks never appear in two async groups.
+set fpga_diff_ddr_gbus_clocks [lsort -unique [concat \
+    [get_clocks -quiet -include_generated_clocks ddr_ref_clk] \
+    [get_clocks -quiet -include_generated_clocks GBUS_HOST_CLK]]]
+if {[llength $fpga_diff_ddr_gbus_clocks]} {
+    lappend fpga_diff_async_groups -group $fpga_diff_ddr_gbus_clocks
 }
 if {[llength $fpga_diff_async_groups] >= 4} {
     set_clock_groups -asynchronous {*}$fpga_diff_async_groups
@@ -544,6 +555,32 @@ if {$fpga_diff_has_llc_clk} {
     }
 } else {
     puts "INFO: skipping async-LLC bus-skew constraints in synchronous build"
+}
+
+if {[string toupper $fpga_diff_hostif] eq "GBUS"} {
+    set fpga_diff_owns_gbus_axilite_cdc [expr {
+        [llength [get_cells -hier -quiet -filter {
+            IS_SEQUENTIAL &&
+            (NAME =~ */core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc/* ||
+             NAME =~ */core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc_UVin_* ||
+             NAME =~ */core_def/U_GBUS_HOST_UVin_difftest_cfg_axilite_cdc*)
+        }]] > 0
+    }]
+    if {$fpga_diff_owns_gbus_axilite_cdc} {
+        foreach fifo_name {u_write_req u_write_resp u_read_req u_read_resp} {
+            foreach {dir dst_name} {
+                {wgray->wgray_rsync1} wgray_rsync1
+                {rgray->rgray_wsync1} rgray_wsync1
+            } {
+                fpga_diff_constrain_gray_bus_skew \
+                    "U_GBUS_HOST/difftest_cfg_axilite_cdc/${fifo_name} ${dir}" [list \
+                    "*/core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc/${fifo_name}/${dst_name}_reg*" \
+                    "*/core_def/U_GBUS_HOST/*difftest_cfg_axilite_cdc*${fifo_name}*${dst_name}_reg*"] 3
+            }
+        }
+    } else {
+        puts "INFO: skipping GBus AXI-Lite CDC Gray bus-skew constraints on this partition"
+    }
 }
 
 # The XDMA IP creates a 1 MHz pre-PERST clock on this BUFG_GT. It is an

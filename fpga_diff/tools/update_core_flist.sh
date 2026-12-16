@@ -101,8 +101,8 @@ generate_uvhs_filelist() {
   if [[ $async_llc == 1 ]]; then
     [[ $cpu == kmh ]] ||
       rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 requires CPU=kmh: $cpu"
-    [[ $hostif == XDMA ]] ||
-      rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA: $hostif"
+    [[ $hostif == XDMA || $hostif == GBUS ]] ||
+      rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA or GBUS: $hostif"
     [[ ${NO_DIFF:-0} != 1 ]] ||
       rtl_flist_fail "UVHS_KMH_ASYNC_LLC=1 does not support NO_DIFF=1"
     local tmclk_ratio=${UVHS_TMCLK_CPU_RATIO:-50}

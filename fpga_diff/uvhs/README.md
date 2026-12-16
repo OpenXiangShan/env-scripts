@@ -129,9 +129,10 @@ partition effort and the `uv_placer_balance_slrs` PnR strategy.
 UVHS drives the AXI UART16550 from `clk6_p` at a fixed 50 MHz. The CPU/SoC
 `clk5_p` frequency comes from the system sign-off result committed in the
 selected runtime database, so each partition and PnR result runs at its own
-reported frequency. The GBus DiffTest host interface also uses this
-free-running UART/host clock, independent of CPU clock gating. The fixed UART
-clock matches the 50 MHz clock declared by the XiangShan FPGA device tree.
+reported frequency. When `DIFFTEST_HOSTIF=GBUS`, `gbus_clk_wiz` derives the
+100 MHz `GBUS_HOST_CLK` from the 80 MHz `clk7_p` reference clock, independent
+of CPU clock gating. The fixed UART clock matches the 50 MHz clock declared by
+the XiangShan FPGA device tree.
 
 `clk8_p` is then derived at a fixed 50:1 CPU-to-TMCLK
 ratio, so a 14 MHz CPU clock uses approximately 280 kHz TMCLK. The optional

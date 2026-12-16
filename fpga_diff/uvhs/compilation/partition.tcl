@@ -120,7 +120,9 @@ if {$uvhs_hostif eq "XDMA"} {
     # HostEndpoint and DifftestMemCtrl already cross into difftest_pcie_clock
     # (gbus_host_clk) internally.
     set uvhs_gbus_host_path_names {\
+        core_def/u_gbus_clk_wiz \
         core_def/U_GBUS_HOST/U_GBUS_CONFIG_BRIDGE \
+        core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc \
         core_def/U_GBUS_HOST/U_GBUS_GENERALBD \
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS \
         core_def/U_GBUS_HOST/U_GBUS_C2H_DMA \
