@@ -126,6 +126,12 @@ create_design -name test
 read_netlist
 link_design
 uvhs::source_required partition.tcl
+set fpga_diff_flash_fpga [expr {[info exists uvhs_ddr_on_f2] && $uvhs_ddr_on_f2 ? "f2" : "f0"}]
+set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
+set fpga_diff_flash_fpga_fp [open $fpga_diff_flash_fpga_file w]
+puts $fpga_diff_flash_fpga_fp $fpga_diff_flash_fpga
+close $fpga_diff_flash_fpga_fp
+puts "INFO: recorded Flash generalBus FPGA=$fpga_diff_flash_fpga in $fpga_diff_flash_fpga_file"
 report_resource -depth 4
 
 instrument_design
@@ -153,6 +159,10 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
         error "required GBus clock wizard output not found"
     }
     create_clock -name GBUS_HOST_CLK -period 10.0 $gbus_clk_out
+    set fpga_diff_gbus_clk_file [file join hw.dat fpga_diff_gbus_host_clk_hz]
+    set fpga_diff_gbus_clk_fp [open $fpga_diff_gbus_clk_file w]
+    puts $fpga_diff_gbus_clk_fp 100000000
+    close $fpga_diff_gbus_clk_fp
     puts "INFO: created GBUS_HOST_CLK (10.0 ns / 100 MHz) on $gbus_clk_out"
 }
 

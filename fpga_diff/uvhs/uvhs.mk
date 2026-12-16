@@ -45,7 +45,11 @@ UVHS_RUNTIME_READY_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.ready
 UVHS_RUNTIME_LOG := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.log
 UVHS_RUNTIME_TIMEOUT ?= 600
 # Select the Flash generalBus endpoint when a second host generalBus exists on F2.
-UVHS_FLASH_FPGA ?= $(if $(and $(filter kmh xiangshan,$(CPU)),$(filter GBUS,$(DIFFTEST_HOSTIF))),f0,)
+# For KMH or probe-enabled non-KMH GBus builds, Flash lives on f0 while host GBus
+# lives on f2; single-FPGA non-KMH GBus builds place both on f2 and can disambiguate
+# with UVHS_FLASH_INSTANCE.
+UVHS_FLASH_FPGA ?= $(if $(and $(filter GBUS,$(DIFFTEST_HOSTIF)),$(or $(filter kmh xiangshan,$(CPU)),$(strip $(UVHS_PROBE_TCL)))),f0,)
+UVHS_FLASH_INSTANCE ?=
 # Derive clk8_p from the sign-off clk5_p runtime frequency.
 UVHS_TMCLK_CPU_RATIO ?= 50
 # Leave backend/runtime ratio empty unless the caller explicitly overrode it,
@@ -70,6 +74,7 @@ UVHS_TOOL_ENV = \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
 	UVHS_FLASH_FPGA="$(UVHS_FLASH_FPGA)" \
+	UVHS_FLASH_INSTANCE="$(UVHS_FLASH_INSTANCE)" \
 	UVSHELL_EXEC_NAME="$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh"
 
 UVHS_FLOW_ENV = \

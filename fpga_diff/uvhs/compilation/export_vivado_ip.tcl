@@ -48,6 +48,8 @@ set export_project [file join $export_project_dir vivado_ip_export.xpr]
 
 set ::vivado_version [version -short]
 set ::core_dir $core_dir
+set ::hostif $hostif
+set ::env(DIFFTEST_HOSTIF) $hostif
 
 if {$force && [file exists $export_project_dir]} {
     file delete -force $export_project_dir

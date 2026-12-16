@@ -103,7 +103,9 @@ if [[ $hostif == XDMA ]]; then
   done
 fi
 args=(--connect "$connect" --port "$3" --token-file "$session/token")
-if [[ $4 == 0 ]]; then
+if [[ $4 == 1 ]]; then
+  args+=(--zstd)
+elif "$daemon" --help 2>&1 | grep -Fq -- --no-zstd; then
   args+=(--no-zstd)
 fi
 if [[ $hostif == GBUS ]]; then
@@ -111,6 +113,13 @@ if [[ $hostif == GBUS ]]; then
 fi
 "$daemon" "${args[@]}" &
 pid=$!
+sleep 0.2
+if ! kill -0 "$pid" 2>/dev/null; then
+  rc=0
+  wait "$pid" || rc=$?
+  echo "ERROR: relay daemon exited immediately (rc=$rc)" >&2
+  exit 1
+fi
 printf 'LISTEN=%s\n' "$connect"
 printf 'READY\n'
 # A failed daemon releases its session even if the compute host never starts.

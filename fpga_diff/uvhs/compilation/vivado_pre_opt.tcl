@@ -104,6 +104,8 @@ foreach {label patterns} {
         */core_def/difftest_sys_rstn_sync_UVin_*_reg*
         */core_def/difftest_cpu_rstn_sync/*_reg*
         */core_def/difftest_cpu_rstn_sync_UVin_*_reg*
+        */core_def/gbus_rstn_sync_ff_reg*
+        */core_def/gbus_sys_rstn_sync_ff_reg*
         */core_def/llc_gate_enable_sync/*sync*_reg*
         */core_def/llc_gate_enable_sync_UVin_*sync*_reg*
         */core_def/rtc_gate_enable_sync/*sync*_reg*
@@ -553,6 +555,32 @@ if {$fpga_diff_has_llc_clk} {
     }
 } else {
     puts "INFO: skipping async-LLC bus-skew constraints in synchronous build"
+}
+
+if {[string toupper $fpga_diff_hostif] eq "GBUS"} {
+    set fpga_diff_owns_gbus_axilite_cdc [expr {
+        [llength [get_cells -hier -quiet -filter {
+            IS_SEQUENTIAL &&
+            (NAME =~ */core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc/* ||
+             NAME =~ */core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc_UVin_* ||
+             NAME =~ */core_def/U_GBUS_HOST_UVin_difftest_cfg_axilite_cdc*)
+        }]] > 0
+    }]
+    if {$fpga_diff_owns_gbus_axilite_cdc} {
+        foreach fifo_name {u_write_req u_write_resp u_read_req u_read_resp} {
+            foreach {dir dst_name} {
+                {wgray->wgray_rsync1} wgray_rsync1
+                {rgray->rgray_wsync1} rgray_wsync1
+            } {
+                fpga_diff_constrain_gray_bus_skew \
+                    "U_GBUS_HOST/difftest_cfg_axilite_cdc/${fifo_name} ${dir}" [list \
+                    "*/core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc/${fifo_name}/${dst_name}_reg*" \
+                    "*/core_def/U_GBUS_HOST/*difftest_cfg_axilite_cdc*${fifo_name}*${dst_name}_reg*"] 3
+            }
+        }
+    } else {
+        puts "INFO: skipping GBus AXI-Lite CDC Gray bus-skew constraints on this partition"
+    }
 }
 
 # The XDMA IP creates a 1 MHz pre-PERST clock on this BUFG_GT. It is an
