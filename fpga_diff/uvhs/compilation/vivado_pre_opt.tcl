@@ -100,6 +100,8 @@ foreach {label patterns} {
         */U_CPU_TOP/u_XSTop/soc/*output_chain*sync_2_reg*
     }
     clk_en_cdc {
+        */core_def/difftest_sys_rstn_sync/*_reg*
+        */core_def/difftest_sys_rstn_sync_UVin_*_reg*
         */core_def/difftest_cpu_rstn_sync/*_reg*
         */core_def/difftest_cpu_rstn_sync_UVin_*_reg*
         */core_def/llc_gate_enable_sync/*sync*_reg*
@@ -187,112 +189,172 @@ set fpga_diff_owns_timer_async [expr {
          NAME =~ */U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt_UVin_*)
     }]] > 0
 }]
+proc fpga_diff_collect_seq_cells {patterns} {
+    set cells {}
+    foreach pat $patterns {
+        foreach cell [get_cells -hier -quiet -filter "IS_SEQUENTIAL && NAME =~ $pat"] {
+            if {$cell ni $cells} {
+                lappend cells $cell
+            }
+        }
+    }
+    return $cells
+}
+
+proc fpga_diff_min_clock_period {label cells} {
+    set clks [get_clocks -quiet -of_objects \
+        [get_pins -quiet -of_objects $cells -filter {IS_CLOCK}]]
+    if {![llength $clks]} {
+        error "no clock found on $label registers"
+    }
+    set min_period ""
+    foreach clk_obj $clks {
+        set period [get_property PERIOD $clk_obj]
+        if {$min_period eq "" || $period < $min_period} {
+            set min_period $period
+        }
+    }
+    return $min_period
+}
+
+proc fpga_diff_constrain_gray_bus_skew {label dst_patterns expected_width} {
+    set dst_cells [fpga_diff_collect_seq_cells $dst_patterns]
+    if {[llength $dst_cells] != $expected_width} {
+        error [format "expected %d Gray sync registers for %s, got %d" \
+            $expected_width $label [llength $dst_cells]]
+    }
+    set d_pins [get_pins -quiet -of_objects $dst_cells -filter {REF_PIN_NAME == D}]
+    set src_cells {}
+    foreach cell [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $d_pins] {
+        if {[get_property IS_SEQUENTIAL $cell] && $cell ni $src_cells} {
+            lappend src_cells $cell
+        }
+    }
+    if {[llength $src_cells] != $expected_width} {
+        error [format "expected %d Gray launch registers for %s, got %d" \
+            $expected_width $label [llength $src_cells]]
+    }
+    set launch_period [fpga_diff_min_clock_period "$label launch" $src_cells]
+    set capture_period [fpga_diff_min_clock_period "$label capture" $dst_cells]
+    set skew_bound [expr {$launch_period < $capture_period ? $launch_period : $capture_period}]
+    set_bus_skew -from $src_cells -to $dst_cells $skew_bound
+    puts [format "INFO: constrained %s Gray bus skew <= %.3f ns (src=%d dst=%d)" \
+        $label $skew_bound [llength $src_cells] [llength $dst_cells]]
+    return [list $src_cells $dst_cells]
+}
+
+# Constrain an intra-FPGA DiffTest AsyncClockFIFO (both Gray pointer directions
+# plus async-read Mem storage launch relative to wrPtrGray and destination capture).
+proc fpga_diff_constrain_async_clock_fifo {label fifo_roots expected_gray_width} {
+    set wptr_pats {}
+    set rptr_pats {}
+    set mem_pats {}
+    foreach root $fifo_roots {
+        lappend wptr_pats "${root}wrPtrGraySync_0_reg*"
+        lappend rptr_pats "${root}rdPtrGraySync_0_reg*"
+        lappend mem_pats \
+            "${root}mem_ext/*" "${root}mem_ext_UVin_*" \
+            "${root}memBanks_*_ext/*" "${root}memBanks_*_ext_UVin_*" \
+            "${root}mem_reg*"
+    }
+    lassign [fpga_diff_constrain_gray_bus_skew \
+        "${label} wrPtrGray->wrPtrGraySync_0" $wptr_pats $expected_gray_width] wptr_src wptr_dst
+    fpga_diff_constrain_gray_bus_skew \
+        "${label} rdPtrGray->rdPtrGraySync_0" $rptr_pats $expected_gray_width
+
+    set src_clks [get_clocks -quiet -of_objects \
+        [get_pins -quiet -of_objects $wptr_src -filter {IS_CLOCK}]]
+    set dst_clks [get_clocks -quiet -of_objects \
+        [get_pins -quiet -of_objects $wptr_dst -filter {IS_CLOCK}]]
+    set dst_period [fpga_diff_min_clock_period "$label payload capture" $wptr_dst]
+
+    set mem_src {}
+    foreach cell [fpga_diff_collect_seq_cells $mem_pats] {
+        foreach clk_obj [get_clocks -quiet -of_objects \
+                [get_pins -quiet -of_objects $cell -filter {IS_CLOCK}]] {
+            if {$clk_obj in $src_clks} {
+                lappend mem_src $cell
+                break
+            }
+        }
+    }
+    if {![llength $mem_src]} {
+        error "no source-domain storage cells found for $label payload bus skew"
+    }
+    set mem_out_pins [get_pins -quiet -of_objects $mem_src -filter {DIRECTION == OUT}]
+    set payload_dst {}
+    foreach cell [all_fanout -flat -endpoints_only -only_cells -from $mem_out_pins] {
+        if {![get_property IS_SEQUENTIAL $cell] || $cell in $payload_dst} {
+            continue
+        }
+        foreach clk_obj [get_clocks -quiet -of_objects \
+                [get_pins -quiet -of_objects $cell -filter {IS_CLOCK}]] {
+            if {$clk_obj in $dst_clks} {
+                lappend payload_dst $cell
+                break
+            }
+        }
+    }
+    if {![llength $payload_dst]} {
+        error "no destination-domain payload capture registers found for $label"
+    }
+    set_bus_skew -from [concat $wptr_src $mem_src] -to [concat $wptr_dst $payload_dst] $dst_period
+    puts [format "INFO: constrained %s payload bus skew <= %.3f ns (wptr=%d mem=%d dst=%d)" \
+        $label $dst_period [llength $wptr_src] [llength $mem_src] [llength $payload_dst]]
+}
+
+# Constrain an intra-FPGA Rocket AsyncQueue pair (both Gray pointer directions
+# and, for data-carrying queues, payload launch relative to widx_gray).
+proc fpga_diff_constrain_rocket_async_queue {label src_roots dst_roots expected_gray_width has_payload {required 1}} {
+    set widx_pats {}
+    foreach root $dst_roots { lappend widx_pats "${root}*widx_widx_gray*output_chain*sync_2_reg*" }
+    set ridx_pats {}
+    foreach root $src_roots { lappend ridx_pats "${root}*ridx_ridx_gray*output_chain*sync_2_reg*" }
+    if {!$required &&
+        ![llength [fpga_diff_collect_seq_cells $widx_pats]] &&
+        ![llength [fpga_diff_collect_seq_cells $ridx_pats]]} {
+        puts "INFO: skipping pruned optional AsyncQueue $label"
+        return
+    }
+    lassign [fpga_diff_constrain_gray_bus_skew \
+        "${label} widx_gray->widx_widx_gray" $widx_pats $expected_gray_width] widx_src widx_dst
+    fpga_diff_constrain_gray_bus_skew \
+        "${label} ridx_gray->ridx_ridx_gray" $ridx_pats $expected_gray_width
+    if {!$has_payload} {
+        return
+    }
+    set cdc_pats {}
+    foreach root $dst_roots { lappend cdc_pats "${root}*io_deq_bits_deq_bits_reg*cdc_reg*" }
+    set cdc_dst [fpga_diff_collect_seq_cells $cdc_pats]
+    if {![llength $cdc_dst]} {
+        error "missing AsyncQueue payload capture registers (cdc_reg) for $label"
+    }
+    set src_clks [get_clocks -quiet -of_objects \
+        [get_pins -quiet -of_objects $widx_src -filter {IS_CLOCK}]]
+    set dst_period [fpga_diff_min_clock_period "$label payload capture" $widx_dst]
+    set cdc_d_pins [get_pins -quiet -of_objects $cdc_dst -filter {REF_PIN_NAME == D}]
+    set mem_src {}
+    foreach cell [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $cdc_d_pins] {
+        if {![get_property IS_SEQUENTIAL $cell] || $cell in $mem_src} {
+            continue
+        }
+        foreach clk_obj [get_clocks -quiet -of_objects \
+                [get_pins -quiet -of_objects $cell -filter {IS_CLOCK}]] {
+            if {$clk_obj in $src_clks} {
+                lappend mem_src $cell
+                break
+            }
+        }
+    }
+    if {![llength $mem_src]} {
+        error "no source-domain mem launch registers found driving $label cdc_reg"
+    }
+    set_bus_skew -from [concat $widx_src $mem_src] -to [concat $widx_dst $cdc_dst] $dst_period
+    puts [format "INFO: constrained %s payload bus skew <= %.3f ns (widx=%d mem=%d cdc=%d)" \
+        $label $dst_period [llength $widx_src] [llength $mem_src] [llength $cdc_dst]]
+}
+
 if {$fpga_diff_has_llc_clk} {
-    proc fpga_diff_collect_seq_cells {patterns} {
-        set cells {}
-        foreach pat $patterns {
-            foreach cell [get_cells -hier -quiet -filter "IS_SEQUENTIAL && NAME =~ $pat"] {
-                if {$cell ni $cells} {
-                    lappend cells $cell
-                }
-            }
-        }
-        return $cells
-    }
-
-    proc fpga_diff_min_clock_period {label cells} {
-        set clks [get_clocks -quiet -of_objects \
-            [get_pins -quiet -of_objects $cells -filter {REF_PIN_NAME == C}]]
-        if {![llength $clks]} {
-            error "no clock found on $label registers"
-        }
-        set min_period ""
-        foreach clk_obj $clks {
-            set period [get_property PERIOD $clk_obj]
-            if {$min_period eq "" || $period < $min_period} {
-                set min_period $period
-            }
-        }
-        return $min_period
-    }
-
-    proc fpga_diff_constrain_gray_bus_skew {label dst_patterns expected_width} {
-        set dst_cells [fpga_diff_collect_seq_cells $dst_patterns]
-        if {[llength $dst_cells] != $expected_width} {
-            error [format "expected %d Gray sync registers for %s, got %d" \
-                $expected_width $label [llength $dst_cells]]
-        }
-        set d_pins [get_pins -quiet -of_objects $dst_cells -filter {REF_PIN_NAME == D}]
-        set src_cells {}
-        foreach cell [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $d_pins] {
-            if {[get_property IS_SEQUENTIAL $cell] && $cell ni $src_cells} {
-                lappend src_cells $cell
-            }
-        }
-        if {[llength $src_cells] != $expected_width} {
-            error [format "expected %d Gray launch registers for %s, got %d" \
-                $expected_width $label [llength $src_cells]]
-        }
-        set launch_period [fpga_diff_min_clock_period "$label launch" $src_cells]
-        set capture_period [fpga_diff_min_clock_period "$label capture" $dst_cells]
-        set skew_bound [expr {$launch_period < $capture_period ? $launch_period : $capture_period}]
-        set_bus_skew -from $src_cells -to $dst_cells $skew_bound
-        puts [format "INFO: constrained %s Gray bus skew <= %.3f ns (src=%d dst=%d)" \
-            $label $skew_bound [llength $src_cells] [llength $dst_cells]]
-        return [list $src_cells $dst_cells]
-    }
-
-    # Constrain an intra-FPGA Rocket AsyncQueue pair (both Gray pointer directions
-    # and, for data-carrying queues, payload launch relative to widx_gray).
-    proc fpga_diff_constrain_rocket_async_queue {label src_roots dst_roots expected_gray_width has_payload {required 1}} {
-        set widx_pats {}
-        foreach root $dst_roots { lappend widx_pats "${root}*widx_widx_gray*output_chain*sync_2_reg*" }
-        set ridx_pats {}
-        foreach root $src_roots { lappend ridx_pats "${root}*ridx_ridx_gray*output_chain*sync_2_reg*" }
-        if {!$required &&
-            ![llength [fpga_diff_collect_seq_cells $widx_pats]] &&
-            ![llength [fpga_diff_collect_seq_cells $ridx_pats]]} {
-            puts "INFO: skipping pruned optional AsyncQueue $label"
-            return
-        }
-        lassign [fpga_diff_constrain_gray_bus_skew \
-            "${label} widx_gray->widx_widx_gray" $widx_pats $expected_gray_width] widx_src widx_dst
-        fpga_diff_constrain_gray_bus_skew \
-            "${label} ridx_gray->ridx_ridx_gray" $ridx_pats $expected_gray_width
-        if {!$has_payload} {
-            return
-        }
-        set cdc_pats {}
-        foreach root $dst_roots { lappend cdc_pats "${root}*io_deq_bits_deq_bits_reg*cdc_reg*" }
-        set cdc_dst [fpga_diff_collect_seq_cells $cdc_pats]
-        if {![llength $cdc_dst]} {
-            error "missing AsyncQueue payload capture registers (cdc_reg) for $label"
-        }
-        set src_clks [get_clocks -quiet -of_objects \
-            [get_pins -quiet -of_objects $widx_src -filter {REF_PIN_NAME == C}]]
-        set dst_period [fpga_diff_min_clock_period "$label payload capture" $widx_dst]
-        set cdc_d_pins [get_pins -quiet -of_objects $cdc_dst -filter {REF_PIN_NAME == D}]
-        set mem_src {}
-        foreach cell [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $cdc_d_pins] {
-            if {![get_property IS_SEQUENTIAL $cell] || $cell in $mem_src} {
-                continue
-            }
-            foreach clk_obj [get_clocks -quiet -of_objects \
-                    [get_pins -quiet -of_objects $cell -filter {REF_PIN_NAME == C}]] {
-                if {$clk_obj in $src_clks} {
-                    lappend mem_src $cell
-                    break
-                }
-            }
-        }
-        if {![llength $mem_src]} {
-            error "no source-domain mem launch registers found driving $label cdc_reg"
-        }
-        set_bus_skew -from [concat $widx_src $mem_src] -to [concat $widx_dst $cdc_dst] $dst_period
-        puts [format "INFO: constrained %s payload bus skew <= %.3f ns (widx=%d mem=%d cdc=%d)" \
-            $label $dst_period [llength $widx_src] [llength $mem_src] [llength $cdc_dst]]
-    }
-
     if {$fpga_diff_owns_difftest_mem} {
         # StableUIntCDC bundled-data skew relative to its request toggle.
         foreach {inst dst_clk} {
@@ -312,25 +374,15 @@ if {$fpga_diff_has_llc_clk} {
             puts [format "INFO: constrained %s bus skew <= %.3f ns" $inst $period]
         }
 
-        # 6-bit Gray pointers of PCIe-to-LLC H2C AsyncClockFIFO.
-        foreach {label dst_name} {
-            {difftest_memCtrl/h2c/fifo wrPtrGray->wrPtrGraySync_0} wrPtrGraySync_0
-            {difftest_memCtrl/h2c/fifo rdPtrGray->rdPtrGraySync_0} rdPtrGraySync_0
-        } {
-            fpga_diff_constrain_gray_bus_skew $label [list \
-                "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/h2c/fifo/${dst_name}_reg*" \
-                "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/*h2c*fifo*${dst_name}_reg*"] 6
-        }
+        # 6-bit Gray pointers and async-read payload of Host-to-LLC H2C AsyncClockFIFO.
+        fpga_diff_constrain_async_clock_fifo "difftest_memCtrl/h2c/fifo" [list \
+            "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/*h2c*fifo/" \
+            "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/*h2c*fifo_UVin_"] 6
 
-        # 5-bit Gray pointers of CPU-to-Host C2H AsyncClockFIFO.
-        foreach {label dst_name} {
-            {difftest_host/diff2axis/fifo wrPtrGray->wrPtrGraySync_0} wrPtrGraySync_0
-            {difftest_host/diff2axis/fifo rdPtrGray->rdPtrGraySync_0} rdPtrGraySync_0
-        } {
-            fpga_diff_constrain_gray_bus_skew $label [list \
-                "*/U_CPU_TOP/u_XSTop/difftest_host/diff2axis/fifo/${dst_name}_reg*" \
-                "*/U_CPU_TOP/u_XSTop/difftest_host/*diff2axis*fifo*${dst_name}_reg*"] 5
-        }
+        # 5-bit Gray pointers and async-read payload of CPU-to-Host C2H AsyncClockFIFO.
+        fpga_diff_constrain_async_clock_fifo "difftest_host/diff2axis/fifo" [list \
+            "*/U_CPU_TOP/u_XSTop/difftest_host/*diff2axis*fifo/" \
+            "*/U_CPU_TOP/u_XSTop/difftest_host/*diff2axis*fifo_UVin_"] 5
 
         # 4-bit Gray credit pointers of rtc_clk_en_cdc.
         foreach {label dst_name} {

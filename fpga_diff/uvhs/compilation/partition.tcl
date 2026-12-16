@@ -243,7 +243,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
                 error "mismatched async-LLC tile counts: cores=$uvhs_core_count $uvhs_group_key=$uvhs_count"
             }
         }
-        foreach uvhs_cdc_inst {difftest_cpu_rstn_sync llc_gate_enable_sync rtc_gate_enable_sync} {
+        foreach uvhs_cdc_inst {difftest_sys_rstn_sync difftest_cpu_rstn_sync llc_gate_enable_sync rtc_gate_enable_sync} {
             set uvhs_cdc_cells [get_cells -quiet core_def/${uvhs_cdc_inst}]
             if {![llength $uvhs_cdc_cells]} {
                 set uvhs_cdc_cells [get_cells -quiet core_def/${uvhs_cdc_inst}_UVin_*_reg*]

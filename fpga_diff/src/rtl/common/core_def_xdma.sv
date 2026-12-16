@@ -1414,12 +1414,22 @@ wire [0:0]    br2cfg_wvalid;
 `endif
 
 `ifdef UVHS_KMH_ASYNC_LLC
-  // Synchronize the asynchronous board CPU reset into the free-running
-  // difftest_ref_clk domain before it drives SimTop.reset (and thus the
-  // DiffTest gateway clockEnable), SOC_CLK_CTRL, or either clock-enable CDC
-  // producer. sys_rstn already reaches XDMAConfigBar and both CDC modules via
-  // async reset, while difftest_clock_enable, io_host_diff_enable, and
-  // io_host_reset are synchronous to difftest_ref_clk.
+  // Synchronize the asynchronous board system and CPU resets into the
+  // free-running difftest_ref_clk domain before they drive SimTop.reset (and
+  // thus the DiffTest gateway clockEnable), SOC_CLK_CTRL, RTC bypass, or
+  // either clock-enable CDC producer. difftest_clock_enable,
+  // io_host_diff_enable, and io_host_reset are synchronous to difftest_ref_clk.
+  wire sys_rstn_difftest_sync;
+  RST_SYNC #(
+      .SYNC_STAGES(3),
+      .PIPELINE_STAGES(0),
+      .INIT(1'b0)
+  ) difftest_sys_rstn_sync (
+      .clk      (difftest_ref_clk),
+      .async_in (sys_rstn),
+      .sync_out (sys_rstn_difftest_sync)
+  );
+
   wire cpu_rstn_difftest_sync;
   RST_SYNC #(
       .SYNC_STAGES(3),
@@ -1431,9 +1441,11 @@ wire [0:0]    br2cfg_wvalid;
       .sync_out (cpu_rstn_difftest_sync)
   );
 
+  wire sys_rstn_io_difftest = sys_rstn_difftest_sync & ~io_host_reset;
   wire cpu_rstn_io_difftest = cpu_rstn_difftest_sync & ~io_host_reset;
   wire difftest_clock_gate_enable_sync =
-      difftest_clock_enable || ~io_host_diff_enable || ~cpu_rstn_io_difftest;
+      difftest_clock_enable || ~io_host_diff_enable ||
+      ~sys_rstn_io_difftest || ~cpu_rstn_io_difftest;
 
   DifftestClockGate SOC_CLK_CTRL(
       .CK  (cpu_clk_src_i),
@@ -1492,7 +1504,7 @@ wire [0:0]    br2cfg_wvalid;
 `ifndef UVHS_TMCLK_CPU_RATIO
 `define UVHS_TMCLK_CPU_RATIO 50
 `endif
-  wire rtc_bypass = ~cpu_rstn_io_difftest;
+  wire rtc_bypass = ~sys_rstn_io_difftest || ~cpu_rstn_io_difftest;
 
   rtc_clk_en_cdc #(
       .RATIO (`UVHS_TMCLK_CPU_RATIO)
