@@ -12,6 +12,10 @@ DDR_ECC ?= 1
 # b0.F0_FMC0 and enable UHD capture.
 UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,)
 UVHS_PROBE_PATH := $(if $(strip $(UVHS_PROBE_TCL)),$(abspath $(UVHS_PROBE_TCL)),)
+# Leave backend probe state empty unless the caller explicitly overrode
+# UVHS_PROBE_TCL, so standalone uvhs_backend adopts the state recorded by
+# uvhs_frontend in hw.dat while still rejecting conflicting overrides.
+UVHS_EXPLICIT_PROBE_ENABLED := $(if $(filter file,$(origin UVHS_PROBE_TCL)),,$(if $(strip $(UVHS_PROBE_TCL)),1,0))
 UVHS_DDR_AXI_WIDTH := $(if $(filter nutshell,$(CPU)),64,256)
 UVHS_WORK_DIR := $(ENV_SCRIPTS_HOME)/$(PRJ_NAME)
 UVHS_FILELIST := $(UVHS_WORK_DIR)/rtl/filelist.f
@@ -173,6 +177,7 @@ uvhs_backend:
 		$(UVHS_FLOW_ENV) \
 		UVHS_KMH_ASYNC_LLC="$(UVHS_EXPLICIT_KMH_ASYNC_LLC)" \
 		UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
+		UVHS_PROBE_ENABLED="$(UVHS_EXPLICIT_PROBE_ENABLED)" \
 		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
 		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" |& tee backend_run.log; \
 		if [ "$${UVHS_PNR_GEN_ONLY:-0}" = "1" ]; then \

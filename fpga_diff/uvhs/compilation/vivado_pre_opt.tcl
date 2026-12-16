@@ -121,17 +121,30 @@ puts "INFO: DiffTest/async-LLC CDC total ASYNC_REG count=[llength $fpga_diff_asy
 # UVHS emits replicated clock cones as primary clocks in each FPGA constraint
 # file. Rebuild their source relationship after Vivado links the partition so
 # CDC signoff still recognizes the original master clock.
-foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
-    SOC_GATED_CLK     CPU_CLK_IN SOC_CLK_CTRL_UVin_bufgce_1
-    DELAYER_GATED_CLK CPU_CLK_IN delayerClock_delayerClockGate_UVin_bufgce_1
-    DELAYER_GATED_CLK CPU_CLK_IN delayerClockGate_UVin_bufgce_1
-    LLC_GATED_CLK     LLC_CLK_IN LLC_CLK_CTRL_UVin_bufgce_1
-    RTC_GATED_CLK     TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
+foreach {fpga_diff_clock fpga_diff_master fpga_diff_gates} {
+    SOC_GATED_CLK     CPU_CLK_IN {SOC_CLK_CTRL_UVin_bufgce_1 SOC_CLK_CTRL/bufgce_1}
+    DELAYER_GATED_CLK CPU_CLK_IN {
+        delayerClock_delayerClockGate_UVin_bufgce_1
+        delayerClock_delayerClockGate/bufgce_1
+        delayerClockGate_UVin_bufgce_1
+        delayerClockGate/bufgce_1
+    }
+    LLC_GATED_CLK     LLC_CLK_IN {LLC_CLK_CTRL_UVin_bufgce_1 LLC_CLK_CTRL/bufgce_1}
+    RTC_GATED_CLK     TMCLK      {RTC_CLK_CTRL_UVin_bufgce_1 RTC_CLK_CTRL/bufgce_1}
 } {
-    set fpga_diff_gate_input [get_pins -hierarchical -quiet -filter \
-        "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/I"]
-    set fpga_diff_gate_output [get_pins -hierarchical -quiet -filter \
-        "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/O"]
+    set fpga_diff_gate_input {}
+    set fpga_diff_gate_output {}
+    foreach fpga_diff_gate $fpga_diff_gates {
+        set cand_in [get_pins -hierarchical -quiet -filter \
+            "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/I"]
+        set cand_out [get_pins -hierarchical -quiet -filter \
+            "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/O"]
+        if {[llength $cand_in] || [llength $cand_out]} {
+            set fpga_diff_gate_input $cand_in
+            set fpga_diff_gate_output $cand_out
+            break
+        }
+    }
     if {![llength $fpga_diff_gate_input] && ![llength $fpga_diff_gate_output]} {
         continue
     }
@@ -393,12 +406,22 @@ proc fpga_diff_constrain_rocket_async_queue {label src_roots dst_roots expected_
 if {$fpga_diff_owns_core_tile} {
     set fpga_diff_delayer_gate_pin [get_pins -hierarchical -quiet -filter {
         NAME =~ */endpoint/delayerClock_delayerClockGate_UVin_bufgce_1/O ||
-        NAME =~ */endpoint/delayerClockGate_UVin_bufgce_1/O
+        NAME =~ */endpoint/delayerClock_delayerClockGate/bufgce_1/O ||
+        NAME =~ */endpoint/delayerClockGate_UVin_bufgce_1/O ||
+        NAME =~ */endpoint/delayerClockGate/bufgce_1/O
     }]
+    set fpga_diff_any_delayer_gate [get_cells -hierarchical -quiet -filter {
+        NAME =~ */endpoint/*delayerClockGate*
+    }]
+    if {[llength $fpga_diff_any_delayer_gate] > 0 && ![llength $fpga_diff_delayer_gate_pin]} {
+        error "found delayer clock gate cell(s) on core tile ($fpga_diff_any_delayer_gate) without matching BUFGCE output pin"
+    }
     if {[llength $fpga_diff_delayer_gate_pin] > 0} {
-        set fpga_diff_cpu_gate_outputs [concat \
-            [get_pins -hierarchical -quiet -filter {NAME =~ */core_def/SOC_CLK_CTRL_UVin_bufgce_1/O}] \
-            $fpga_diff_delayer_gate_pin]
+        set fpga_diff_soc_gate_pin [get_pins -hierarchical -quiet -filter {
+            NAME =~ */core_def/SOC_CLK_CTRL_UVin_bufgce_1/O ||
+            NAME =~ */core_def/SOC_CLK_CTRL/bufgce_1/O
+        }]
+        set fpga_diff_cpu_gate_outputs [concat $fpga_diff_soc_gate_pin $fpga_diff_delayer_gate_pin]
         set fpga_diff_cpu_gate_nets [get_nets -quiet -of_objects $fpga_diff_cpu_gate_outputs]
         if {[llength $fpga_diff_cpu_gate_nets] != 2} {
             error "expected 2 parallel CPU BUFGCE nets for CLOCK_DELAY_GROUP on core tile, got [llength $fpga_diff_cpu_gate_nets]: $fpga_diff_cpu_gate_nets"

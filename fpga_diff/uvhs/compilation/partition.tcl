@@ -14,7 +14,11 @@ if {[llength $uvhs_ddr_cell] != 1} {
 # and user DDR all on b0.f2 (b0.F2_FMC3) unless UVHS_PROBE_TCL claims F2_FMC3
 # for UHD capture. UART pins remain on the physical F1 daughter card.
 set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/u_XSTop}]
-set uvhs_probe_enabled [expr {[string trim [uvhs::env_or_default UVHS_PROBE_TCL ""]] ne ""}]
+if {[info exists ::env(UVHS_PROBE_ENABLED)] && [string trim $::env(UVHS_PROBE_ENABLED)] ne ""} {
+    set uvhs_probe_enabled [expr {[string trim $::env(UVHS_PROBE_ENABLED)] eq "1"}]
+} else {
+    set uvhs_probe_enabled [expr {[string trim [uvhs::env_or_default UVHS_PROBE_TCL ""]] ne ""}]
+}
 set uvhs_ddr_on_f2 [expr {[llength $uvhs_xiangshan_cell] == 0 && !$uvhs_probe_enabled}]
 set uvhs_f0_cells [expr {$uvhs_ddr_on_f2 ? {} : $uvhs_ddr_cell}]
 set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
@@ -393,9 +397,16 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
     }
     set uvhs_non_kmh_cfg_cells [uvhs_existing_cells $uvhs_config_path_names]
     if {$uvhs_ddr_on_f2} {
-        set uvhs_non_kmh_f2_cells [concat $uvhs_non_kmh_f2_cells $uvhs_non_kmh_cfg_cells]
-        create_fpga -name b0.f2 -cells $uvhs_non_kmh_f2_cells
-        puts "INFO: single-FPGA non-KMH partition on b0.f2 (DDR on b0.F2_FMC3): $uvhs_non_kmh_f2_cells"
+        # Anchor the entire core_def hierarchy to b0.f2 so top-level glue
+        # (data_bridge_i, xilnx_crg, mode_ctrl, clock gates, reset syncs)
+        # cannot spill onto b0.f0/b0.f1, which stay kept only for board-fixed
+        # UART0 (F1_FMC0) and LED3 (F0_FMC1) connector pins.
+        set uvhs_core_def_root [get_cells -quiet {core_def}]
+        if {[llength $uvhs_core_def_root] != 1} {
+            error "expected one core_def root cell, got [llength $uvhs_core_def_root]"
+        }
+        create_fpga -name b0.f2 -cells $uvhs_core_def_root
+        puts "INFO: single-FPGA non-KMH partition on b0.f2 (DDR on b0.F2_FMC3): $uvhs_core_def_root (verified $uvhs_non_kmh_f2_cells $uvhs_non_kmh_cfg_cells)"
     } else {
         set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_non_kmh_cfg_cells]
         create_fpga -name b0.f2 -cells $uvhs_non_kmh_f2_cells
