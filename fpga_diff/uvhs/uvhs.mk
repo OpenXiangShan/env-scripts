@@ -175,7 +175,11 @@ uvhs_backend:
 		UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
 		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
 		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" |& tee backend_run.log; \
-		grep -Fxq UVHS_BACKEND_SUCCESS backend_run.log'
+		if [ "$${UVHS_PNR_GEN_ONLY:-0}" = "1" ]; then \
+			grep -Fxq UVHS_PNR_GEN_SUCCESS backend_run.log; \
+		else \
+			grep -Fxq UVHS_BACKEND_SUCCESS backend_run.log; \
+		fi'
 
 # The process that downloads the database must retain its runtime ownership.
 uvhs_write_bitstream:

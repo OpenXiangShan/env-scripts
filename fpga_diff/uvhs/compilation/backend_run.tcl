@@ -68,7 +68,9 @@ set ::env(UVHS_TMCLK_CPU_RATIO) $fpga_diff_tmclk_ratio
 puts "INFO: using frontend/backend UVHS_KMH_ASYNC_LLC=$fpga_diff_async_llc (from $fpga_diff_async_llc_file)"
 puts "INFO: using frontend/backend UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio (from $fpga_diff_ratio_file)"
 
-set_parallel_option -max_threads 4 -max_processes 8 -label fpga
+set fpga_diff_pnr_threads [uvhs::env_or_default UVHS_PNR_MAX_THREADS 4]
+set fpga_diff_pnr_procs [uvhs::env_or_default UVHS_PNR_MAX_PROCESSES 8]
+set_parallel_option -max_threads $fpga_diff_pnr_threads -max_processes $fpga_diff_pnr_procs -label fpga
 
 set_option time.auto_clock_config true
 set_option time.group_io_logic false
@@ -169,6 +171,34 @@ if {$fpga_diff_async_llc eq "1"} {
     }
     config_clock -localize $rtc_gated_clock
     puts "INFO: configured RTC_GATED_CLK for clock localization across F0/F2"
+}
+
+set delayer_clock_created 0
+foreach delayer_cell {
+    core_def/U_CPU_TOP/u_XSTop/endpoint/delayerClock_delayerClockGate_UVin_bufgce_1
+    core_def/U_CPU_TOP/u_XSTop/endpoint/delayerClock_delayerClockGate/bufgce_1
+    core_def/U_CPU_TOP/u_XSTop/endpoint/delayerClockGate_UVin_bufgce_1
+    core_def/U_CPU_TOP/u_XSTop/endpoint/delayerClockGate/bufgce_1
+} {
+    set delayer_in [get_pins -quiet ${delayer_cell}/I]
+    set delayer_out [get_pins -quiet ${delayer_cell}/O]
+    if {[llength $delayer_in] == 1 && [llength $delayer_out] == 1} {
+        set cpu_master_clock [get_clocks -quiet CPU_CLK_IN]
+        if {[llength $cpu_master_clock] != 1} {
+            error "required master clock CPU_CLK_IN not found for DELAYER_GATED_CLK"
+        }
+        create_generated_clock -add -name DELAYER_GATED_CLK \
+            -master_clock $cpu_master_clock -source $delayer_in -divide_by 1 $delayer_out
+        puts "INFO: created generated clock DELAYER_GATED_CLK on $delayer_cell"
+        set delayer_clock_created 1
+        break
+    }
+}
+if {!$delayer_clock_created} {
+    set any_delayer_gate [get_cells -quiet core_def/U_CPU_TOP/u_XSTop/endpoint/*delayerClockGate*]
+    if {[llength $any_delayer_gate] > 0} {
+        error "found delayer clock gate cell(s) ($any_delayer_gate) but failed to create DELAYER_GATED_CLK"
+    }
 }
 
 # The GBus protected IPs mark sysbus payload data bits with LAST_VALUE
@@ -282,18 +312,60 @@ bind_system
 save_runtime_data
 
 set_option compile.resourceUsageLimit 100
-set_option compile.strategyNum 1
-set_option compile.strategy0 uv_placer_balance_slrs
+
+# High-effort VU19P PnR strategy for 50 MHz async-LLC KMH core closure:
+# - omit -carry_remap in opt_design so CARRY8 chains in vector ALUs stay intact
+# - SSI_BalanceSLRs placement + 5-iteration post-place phys_opt (incl. SLR opt)
+# - AlternateCLBRouting -tns_cleanup + post-route Explore
+create_strategy -name xs_xsv_balance_5iter -base uv_placer_balance_slrs -force \
+    -opt_strategy " -retarget -propconst -sweep -bufg_opt -shift_register_opt -muxf_remap -merge_equivalent_drivers -hier_fanout_limit 512" \
+    -place_strategy " -directive SSI_BalanceSLRs -timing_summary" \
+    -post_place_phys_strategy Iteration \
+    -post_place_phys_iteration " -directive AggressiveExplore; -slr_crossing_opt; -directive AggressiveFanoutOpt; -directive AlternateReplication; -directive Explore" \
+    -route_strategy " -directive AlternateCLBRouting -tns_cleanup -timing_summary" \
+    -post_route_phys_strategy " -directive Explore"
+
+set fpga_diff_default_strategy [string trim [uvhs::env_or_default UVHS_PNR_DEFAULT_STRATEGY uv_placer_balance_slrs]]
+set_strategy -strategy [list $fpga_diff_default_strategy]
+set fpga_diff_default_f2_strategies [expr {$fpga_diff_async_llc eq "1" ? "xs_xsv_balance_5iter" : ""}]
+set fpga_diff_f2_strategies {}
+foreach fpga_diff_s [split [uvhs::env_or_default UVHS_PNR_F2_STRATEGIES $fpga_diff_default_f2_strategies]] {
+    set fpga_diff_s [string trim $fpga_diff_s]
+    if {$fpga_diff_s ne ""} {
+        lappend fpga_diff_f2_strategies $fpga_diff_s
+    }
+}
+if {[llength $fpga_diff_f2_strategies]} {
+    set_strategy -strategy $fpga_diff_f2_strategies -fpga {b0.f2}
+    puts "INFO: assigned b0.f2 PnR strategies: $fpga_diff_f2_strategies"
+}
+
 set_option compile.stage.preOpt \
     [uvhs::path vivado_pre_opt.tcl]
+set_option compile.stage.postBitstream \
+    [uvhs::path vivado_post_route.tcl]
 
-compile_fpga -parallel_option fpga -genScriptOnly -explore
+set fpga_diff_compile_args [list -parallel_option fpga]
+if {[uvhs::env_or_default UVHS_PNR_EXPLORE 1] eq "1"} {
+    lappend fpga_diff_compile_args -explore
+}
+set fpga_diff_pnr_fpgas [string trim [uvhs::env_or_default UVHS_PNR_FPGAS ""]]
+if {$fpga_diff_pnr_fpgas ne ""} {
+    lappend fpga_diff_compile_args -fpga [split $fpga_diff_pnr_fpgas]
+}
+
+compile_fpga {*}$fpga_diff_compile_args -genScriptOnly
 set shell_helper [uvhs::path shell_compat.sh]
 if {![file isfile $shell_helper]} {
     error "UVHS shell compatibility helper not found: $shell_helper"
 }
-exec bash $shell_helper patch-pnr hw.dat/Compile/PnR
-compile_fpga -parallel_option fpga -runOnly -explore
+exec env LC_ALL=C LANG=C bash $shell_helper patch-pnr hw.dat/Compile/PnR 2>@1
+if {[uvhs::env_or_default UVHS_PNR_GEN_ONLY 0] eq "1"} {
+    puts "INFO: UVHS_PNR_GEN_ONLY=1; stopping after script generation and patch-pnr"
+    puts "UVHS_PNR_GEN_SUCCESS"
+    exit
+}
+compile_fpga {*}$fpga_diff_compile_args -runOnly
 
 report_path -max_path 100
 report_system_performance

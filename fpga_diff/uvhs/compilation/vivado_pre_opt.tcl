@@ -122,9 +122,11 @@ puts "INFO: DiffTest/async-LLC CDC total ASYNC_REG count=[llength $fpga_diff_asy
 # file. Rebuild their source relationship after Vivado links the partition so
 # CDC signoff still recognizes the original master clock.
 foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
-    SOC_GATED_CLK CPU_CLK_IN SOC_CLK_CTRL_UVin_bufgce_1
-    LLC_GATED_CLK LLC_CLK_IN LLC_CLK_CTRL_UVin_bufgce_1
-    RTC_GATED_CLK TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
+    SOC_GATED_CLK     CPU_CLK_IN SOC_CLK_CTRL_UVin_bufgce_1
+    DELAYER_GATED_CLK CPU_CLK_IN delayerClock_delayerClockGate_UVin_bufgce_1
+    DELAYER_GATED_CLK CPU_CLK_IN delayerClockGate_UVin_bufgce_1
+    LLC_GATED_CLK     LLC_CLK_IN LLC_CLK_CTRL_UVin_bufgce_1
+    RTC_GATED_CLK     TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
 } {
     set fpga_diff_gate_input [get_pins -hierarchical -quiet -filter \
         "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/I"]
@@ -385,6 +387,26 @@ proc fpga_diff_constrain_rocket_async_queue {label src_roots dst_roots expected_
         $label $dst_period [llength $widx_src] [llength $mem_src] [llength $cdc_dst]]
 }
 
+# Match clock tree insertion delay between sibling CPU-domain BUFGCE gates
+# (SOC_GATED_CLK and DELAYER_GATED_CLK) on the core FPGA to reduce inter-tree
+# hold skew while keeping the upstream parent clock CPU_CLK_IN outside the group.
+if {$fpga_diff_owns_core_tile} {
+    set fpga_diff_delayer_gate_pin [get_pins -hierarchical -quiet -filter {
+        NAME =~ */endpoint/delayerClock_delayerClockGate_UVin_bufgce_1/O ||
+        NAME =~ */endpoint/delayerClockGate_UVin_bufgce_1/O
+    }]
+    if {[llength $fpga_diff_delayer_gate_pin] > 0} {
+        set fpga_diff_cpu_gate_outputs [concat \
+            [get_pins -hierarchical -quiet -filter {NAME =~ */core_def/SOC_CLK_CTRL_UVin_bufgce_1/O}] \
+            $fpga_diff_delayer_gate_pin]
+        set fpga_diff_cpu_gate_nets [get_nets -quiet -of_objects $fpga_diff_cpu_gate_outputs]
+        if {[llength $fpga_diff_cpu_gate_nets] != 2} {
+            error "expected 2 parallel CPU BUFGCE nets for CLOCK_DELAY_GROUP on core tile, got [llength $fpga_diff_cpu_gate_nets]: $fpga_diff_cpu_gate_nets"
+        }
+        set_property CLOCK_DELAY_GROUP XS_GATE_MATCH $fpga_diff_cpu_gate_nets
+        puts "INFO: set CLOCK_DELAY_GROUP XS_GATE_MATCH on sibling CPU BUFGCE nets: $fpga_diff_cpu_gate_nets"
+    }
+}
 if {$fpga_diff_has_llc_clk} {
     if {$fpga_diff_owns_difftest_cfg} {
         # StableUIntCDC bundled-data skew relative to its request toggle.
