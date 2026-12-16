@@ -165,12 +165,13 @@ if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
 }
 
 set fpga_diff_async_groups [list]
-set fpga_diff_async_clock_names {TMCLK ddr_ref_clk CPU_CLK_IN jtag_vclk}
+set fpga_diff_async_clock_names {TMCLK CPU_CLK_IN jtag_vclk}
 set fpga_diff_has_llc_clk [expr {[llength [get_clocks -quiet LLC_CLK_IN]] > 0}]
+set fpga_diff_has_gbus_clk [expr {[llength [get_clocks -quiet GBUS_HOST_CLK]] > 0}]
 if {$fpga_diff_has_llc_clk} {
     lappend fpga_diff_async_clock_names LLC_CLK_IN
 }
-if {$fpga_diff_has_llc_clk || [string toupper $fpga_diff_hostif] eq "GBUS"} {
+if {$fpga_diff_has_llc_clk || $fpga_diff_has_gbus_clk || [string toupper $fpga_diff_hostif] eq "GBUS"} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
 }
 if {[string toupper $fpga_diff_hostif] ne "GBUS"} {
@@ -181,6 +182,14 @@ foreach fpga_diff_clock $fpga_diff_async_clock_names {
     if {[llength $fpga_diff_group_clocks]} {
         lappend fpga_diff_async_groups -group $fpga_diff_group_clocks
     }
+}
+# Keep ddr_ref_clk and GBus MMCM clocks (clk_out1_gbus_clk_wiz / GBUS_HOST_CLK)
+# in one combined group so generated clocks never appear in two async groups.
+set fpga_diff_ddr_gbus_clocks [lsort -unique [concat \
+    [get_clocks -quiet -include_generated_clocks ddr_ref_clk] \
+    [get_clocks -quiet -include_generated_clocks GBUS_HOST_CLK]]]
+if {[llength $fpga_diff_ddr_gbus_clocks]} {
+    lappend fpga_diff_async_groups -group $fpga_diff_ddr_gbus_clocks
 }
 if {[llength $fpga_diff_async_groups] >= 4} {
     set_clock_groups -asynchronous {*}$fpga_diff_async_groups

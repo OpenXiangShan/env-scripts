@@ -97,11 +97,14 @@ proc uvhs_release_cpu_after_memory {} {
 
 proc uvhs_find_gbus_endpoint {} {
     set ip_info [query -ipinfo -tclobj]
+    set flash_fpga [expr {[info exists ::env(UVHS_FLASH_FPGA)] ? [string tolower [string trim $::env(UVHS_FLASH_FPGA)]] : ""}]
     set endpoints {}
     foreach line [split $ip_info "\n"] {
         if {[regexp -nocase {^\s*\S+\s+\S+\s+B([0-9]+)\.F([0-9]+)\s+[0-9]+\s+\S+\s+gbus\s+([0-9]+)} \
             $line -> board_index fpga_index instance]} {
-            lappend endpoints [list $board_index f$fpga_index $instance]
+            if {$flash_fpga eq "" || $flash_fpga eq "f$fpga_index"} {
+                lappend endpoints [list $board_index f$fpga_index $instance]
+            }
         }
     }
     set endpoints [lsort -unique $endpoints]
@@ -132,9 +135,10 @@ proc uvhs_write_flash_gbus {input_file base capacity} {
         error "flash image is $payload_size bytes, capacity is $capacity bytes"
     }
 
-    set transfer_size [expr {($payload_size + 7) & ~7}]
+    # F0 GeneralBus DMA transfers full 256-bit (32-byte) beats.
+    set transfer_size [expr {($payload_size + 31) & ~31}]
     if {$transfer_size > $capacity} {
-        error "8-byte-aligned flash transfer exceeds capacity: $transfer_size > $capacity"
+        error "32-byte-aligned flash transfer exceeds capacity: $transfer_size > $capacity"
     }
     append payload [string repeat "\x00" [expr {$transfer_size - $payload_size}]]
 
