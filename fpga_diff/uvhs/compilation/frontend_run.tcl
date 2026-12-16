@@ -173,5 +173,11 @@ set fpga_diff_ratio_fp [open $fpga_diff_ratio_file w]
 puts $fpga_diff_ratio_fp $fpga_diff_tmclk_ratio
 close $fpga_diff_ratio_fp
 puts "INFO: recorded frontend UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio in $fpga_diff_ratio_file"
+set fpga_diff_probe_enabled [expr {$probe_script ne "" ? 1 : 0}]
+set fpga_diff_probe_file [file join hw.dat fpga_diff_probe_enabled]
+set fpga_diff_probe_fp [open $fpga_diff_probe_file w]
+puts $fpga_diff_probe_fp $fpga_diff_probe_enabled
+close $fpga_diff_probe_fp
+puts "INFO: recorded frontend UVHS_PROBE_ENABLED=$fpga_diff_probe_enabled in $fpga_diff_probe_file"
 puts "UVHS_FRONTEND_SUCCESS"
 exit

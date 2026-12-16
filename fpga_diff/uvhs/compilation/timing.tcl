@@ -14,7 +14,11 @@ proc fpga_diff_top_port {name} {
 }
 
 set fpga_diff_async_llc [expr {[uvhs::env_or_default UVHS_KMH_ASYNC_LLC 0] eq "1"}]
-set fpga_diff_cpu_period [expr {$fpga_diff_async_llc ? 20 : 40}]
+set fpga_diff_cpu_period_default [expr {$fpga_diff_async_llc ? 20 : 40}]
+set fpga_diff_cpu_period [uvhs::env_or_default UVHS_CPU_CLK_PERIOD $fpga_diff_cpu_period_default]
+if {![string is double -strict $fpga_diff_cpu_period] || $fpga_diff_cpu_period <= 0} {
+    error "UVHS_CPU_CLK_PERIOD must be a positive number (ns), got $fpga_diff_cpu_period"
+}
 set fpga_diff_tmclk_ratio [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO 50]
 if {![regexp {^[1-9][0-9]*$} $fpga_diff_tmclk_ratio] || $fpga_diff_tmclk_ratio > 2147483647} {
     error "UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got $fpga_diff_tmclk_ratio"

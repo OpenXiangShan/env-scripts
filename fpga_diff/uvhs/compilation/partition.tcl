@@ -8,10 +8,19 @@ if {[llength $uvhs_ddr_cell] != 1} {
     error "expected one UVHS DUT DDR instance, got [llength $uvhs_ddr_cell]"
 }
 
-# Keep the XiangShan memory and configuration paths with the user DDR. Keep the
-# core and DiffTest host path with XDMA. UART pins remain on the physical F1
-# daughter card.
-set uvhs_f0_cells $uvhs_ddr_cell
+# Keep the XiangShan memory and configuration paths with the user DDR on b0.f0,
+# and the core + DiffTest host path on b0.f2. Non-KMH DUTs (e.g. NutShell,
+# BOOM, NanHu) fit on a single FPGA and default to placing CPU, host, config,
+# and user DDR all on b0.f2 (b0.F2_FMC3) unless UVHS_PROBE_TCL claims F2_FMC3
+# for UHD capture. UART pins remain on the physical F1 daughter card.
+set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/u_XSTop}]
+if {[info exists ::env(UVHS_PROBE_ENABLED)] && [string trim $::env(UVHS_PROBE_ENABLED)] ne ""} {
+    set uvhs_probe_enabled [expr {[string trim $::env(UVHS_PROBE_ENABLED)] eq "1"}]
+} else {
+    set uvhs_probe_enabled [expr {[string trim [uvhs::env_or_default UVHS_PROBE_TCL ""]] ne ""}]
+}
+set uvhs_ddr_on_f2 [expr {[llength $uvhs_xiangshan_cell] == 0 && !$uvhs_probe_enabled}]
+set uvhs_f0_cells [expr {$uvhs_ddr_on_f2 ? {} : $uvhs_ddr_cell}]
 set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
 # The LLC wrapper name depends on the XiangShan configuration: external-LLC
 # builds instantiate chi_extllc_opt, while the default OpenLLC build uses
@@ -83,14 +92,25 @@ set uvhs_host_path_names {
     core_def/U_CPU_TOP/u_XSTop/endpoint
     core_def/U_CPU_TOP/u_XSTop/difftest_cfg
     core_def/U_CPU_TOP/u_XSTop/difftest_host
-    core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
     core_def/U_CPU_TOP/u_XSTop/soc/time_sink
 }
+set uvhs_async_memctrl_on_f0 [expr {
+    $uvhs_async_llc &&
+    [uvhs::env_or_default UVHS_ASYNC_MEMCTRL_ON_F0 1] eq "1"
+}]
 if {$uvhs_async_llc} {
     lappend uvhs_host_path_names \
-        core_def/U_CPU_TOP/u_XSTop/soc/clint_time_source \
-        core_def/U_CPU_TOP/u_XSTop/difftest_commandCDC \
-        core_def/U_CPU_TOP/u_XSTop/difftest_statusCDC
+        core_def/U_CPU_TOP/u_XSTop/soc/clint_time_source
+    if {$uvhs_async_memctrl_on_f0} {
+        lappend uvhs_host_path_names \
+            core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl/h2c
+    } else {
+        lappend uvhs_host_path_names \
+            core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
+    }
+} else {
+    lappend uvhs_host_path_names \
+        core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
 }
 if {$uvhs_hostif eq "XDMA"} {
     lappend uvhs_host_path_names core_def/xdma_ep_i
@@ -110,7 +130,6 @@ if {$uvhs_hostif eq "XDMA"} {
 } else {
     error "unsupported DIFFTEST_HOSTIF: $uvhs_hostif"
 }
-set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/u_XSTop}]
 if {[llength $uvhs_xiangshan_cell] == 1} {
     set uvhs_nocmisc_prefix ${uvhs_nocmisc_path}/
     set uvhs_nocmisc_direct_cells {}
@@ -253,6 +272,17 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
             }
             set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_cdc_cells]
         }
+        foreach uvhs_stable_cdc {difftest_commandCDC difftest_statusCDC} {
+            set uvhs_stable_cells [get_cells -quiet core_def/U_CPU_TOP/u_XSTop/${uvhs_stable_cdc}]
+            if {![llength $uvhs_stable_cells]} {
+                set uvhs_stable_cells [get_cells -quiet core_def/U_CPU_TOP/u_XSTop/${uvhs_stable_cdc}_UVin_*]
+            }
+            if {![llength $uvhs_stable_cells]} {
+                error "expected ${uvhs_stable_cdc} cells on b0.f2"
+            }
+            set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_stable_cells]
+        }
+        unset uvhs_stable_cdc uvhs_stable_cells
 
         # Anchor the whole slow SoC hierarchy, including direct logic between
         # its children, so the partitioner cannot route local paths via F2.
@@ -277,6 +307,30 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
             }
         }
         set uvhs_config_path_cells [concat $uvhs_config_path_cells $uvhs_sync_cells]
+        if {$uvhs_async_memctrl_on_f0} {
+            # Move difftest_memCtrl LLC-domain logic (everything except h2c) to
+            # b0.f0 so the 256-bit LLC->memCtrl->DDR4 AXI path stays local to F0,
+            # while difftest_memCtrl/h2c stays on F2 with the high-speed host clock.
+            set uvhs_memctrl_prefix core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl/
+            set uvhs_memctrl_f0_cells {}
+            foreach uvhs_mc_cell [get_cells -quiet ${uvhs_memctrl_prefix}*] {
+                set uvhs_mc_rel [string range $uvhs_mc_cell [string length $uvhs_memctrl_prefix] end]
+                if {$uvhs_mc_rel eq "" || [string first / $uvhs_mc_rel] != -1} {
+                    continue
+                }
+                if {$uvhs_mc_rel eq "h2c"} {
+                    continue
+                }
+                lappend uvhs_memctrl_f0_cells $uvhs_mc_cell
+            }
+            set uvhs_memctrl_f0_cells [lsort -unique $uvhs_memctrl_f0_cells]
+            if {![llength $uvhs_memctrl_f0_cells]} {
+                error "expected non-h2c direct cells below difftest_memCtrl for b0.f0 placement"
+            }
+            set uvhs_memory_path_cells [concat $uvhs_memory_path_cells $uvhs_memctrl_f0_cells]
+            puts "INFO: moved [llength $uvhs_memctrl_f0_cells] non-h2c difftest_memCtrl cells to b0.f0 (keeping difftest_memCtrl/h2c on b0.f2)"
+            unset uvhs_memctrl_prefix uvhs_memctrl_f0_cells uvhs_mc_cell uvhs_mc_rel
+        }
         unset domain uvhs_reset_cells uvhs_soc_prefix uvhs_tile_counts \
             uvhs_group_key uvhs_group_pattern uvhs_group_target uvhs_group_cells \
             uvhs_cand uvhs_rel uvhs_core_count uvhs_count uvhs_cdc_inst \
@@ -319,30 +373,52 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
 } elseif {[llength $uvhs_xiangshan_cell]} {
     error "expected at most one XiangShan top cell, got [llength $uvhs_xiangshan_cell]"
 } else {
-    puts "INFO: skip XiangShan partition constraints for this CPU"
+    set uvhs_non_kmh_req_names [list core_def/U_CPU_TOP]
     if {$uvhs_hostif eq "GBUS"} {
-        set uvhs_gbus_host_cells {}
-        set uvhs_missing_gbus_host_cells {}
-        foreach uvhs_gbus_host_path_name $uvhs_gbus_host_path_names {
-            set uvhs_gbus_host_path_cell \
-                [get_cells -quiet $uvhs_gbus_host_path_name]
-            if {[llength $uvhs_gbus_host_path_cell] != 1} {
-                lappend uvhs_missing_gbus_host_cells \
-                    $uvhs_gbus_host_path_name
-            } else {
-                lappend uvhs_gbus_host_cells \
-                    [lindex $uvhs_gbus_host_path_cell 0]
-            }
+        set uvhs_non_kmh_req_names [concat $uvhs_non_kmh_req_names $uvhs_gbus_host_path_names]
+    } else {
+        lappend uvhs_non_kmh_req_names core_def/xdma_ep_i
+    }
+    if {$uvhs_ddr_on_f2} {
+        lappend uvhs_non_kmh_req_names core_def/U_UVHS_UVW_AXI4_TO_DDR4
+    }
+    set uvhs_non_kmh_f2_cells {}
+    set uvhs_non_kmh_missing {}
+    foreach uvhs_name $uvhs_non_kmh_req_names {
+        set uvhs_matches [get_cells -quiet $uvhs_name]
+        if {[llength $uvhs_matches] != 1} {
+            lappend uvhs_non_kmh_missing $uvhs_name
+        } else {
+            lappend uvhs_non_kmh_f2_cells [lindex $uvhs_matches 0]
         }
-        if {[llength $uvhs_missing_gbus_host_cells]} {
-            error "missing required GBus F2 cells: $uvhs_missing_gbus_host_cells"
+    }
+    if {[llength $uvhs_non_kmh_missing]} {
+        error "missing required non-KMH F2 cells: $uvhs_non_kmh_missing"
+    }
+    set uvhs_non_kmh_cfg_cells [uvhs_existing_cells $uvhs_config_path_names]
+    if {$uvhs_ddr_on_f2} {
+        # Anchor the entire core_def hierarchy to b0.f2 so top-level glue
+        # (data_bridge_i, xilnx_crg, mode_ctrl, clock gates, reset syncs)
+        # cannot spill onto b0.f0/b0.f1, which stay kept only for board-fixed
+        # UART0 (F1_FMC0) and LED3 (F0_FMC1) connector pins.
+        set uvhs_core_def_root [get_cells -quiet {core_def}]
+        if {[llength $uvhs_core_def_root] != 1} {
+            error "expected one core_def root cell, got [llength $uvhs_core_def_root]"
         }
-        create_fpga -name b0.f2 -cells $uvhs_gbus_host_cells
-        puts "INFO: constrain GBus host path to b0.f2: $uvhs_gbus_host_cells"
+        create_fpga -name b0.f2 -cells $uvhs_core_def_root
+        puts "INFO: single-FPGA non-KMH partition on b0.f2 (DDR on b0.F2_FMC3): $uvhs_core_def_root (verified $uvhs_non_kmh_f2_cells $uvhs_non_kmh_cfg_cells)"
+    } else {
+        set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_non_kmh_cfg_cells]
+        create_fpga -name b0.f2 -cells $uvhs_non_kmh_f2_cells
+        puts "INFO: non-KMH partition with probe enabled (CPU+host on b0.f2, DDR on b0.F0_FMC0): $uvhs_non_kmh_f2_cells"
     }
 }
-create_fpga -name b0.f0 -cells $uvhs_f0_cells
-set uvhs_ddr_connector b0.F0_FMC0
+if {[llength $uvhs_f0_cells] > 0} {
+    create_fpga -name b0.f0 -cells $uvhs_f0_cells
+} else {
+    puts "INFO: no DUT cells on b0.f0; leaving it empty"
+}
+set uvhs_ddr_connector [expr {$uvhs_ddr_on_f2 ? "b0.F2_FMC3" : "b0.F0_FMC0"}]
 set_property -name connector -value $uvhs_ddr_connector \
     -objects $uvhs_ddr_cell
 set uvhs_bound_ddr_connector \
@@ -402,19 +478,21 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         }
     }
 }
-unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
-    uvhs_bound_ddr_connector uvhs_f0_cells uvhs_memory_root_names \
-    uvhs_memory_root_cells uvhs_memory_path_names uvhs_memory_path_cells \
+unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector uvhs_ddr_on_f2 \
+    uvhs_probe_enabled uvhs_bound_ddr_connector uvhs_f0_cells \
+    uvhs_memory_root_names uvhs_memory_root_cells \
+    uvhs_memory_path_names uvhs_memory_path_cells \
     uvhs_config_path_names uvhs_config_path_cells \
     uvhs_host_path_names uvhs_host_path_cells \
     uvhs_gbus_host_path_names uvhs_gbus_host_path_name \
     uvhs_gbus_host_path_cell uvhs_gbus_host_cells uvhs_missing_gbus_host_cells \
-    uvhs_hostif \
+    uvhs_non_kmh_req_names uvhs_non_kmh_f2_cells uvhs_non_kmh_missing \
+    uvhs_non_kmh_cfg_cells uvhs_name uvhs_matches uvhs_hostif \
     uvhs_nocmisc_path uvhs_nocmisc_prefix uvhs_nocmisc_f0_anchors \
     uvhs_nocmisc_f2_children uvhs_nocmisc_direct_cells \
     uvhs_nocmisc_direct_names uvhs_nocmisc_f0_cells uvhs_nocmisc_f0_names \
     uvhs_nocmisc_f2_cells uvhs_nocmisc_f2_names uvhs_nocmisc_cell \
     uvhs_nocmisc_relative uvhs_nocmisc_name \
     uvhs_xiangshan_cell uvhs_clock_enable_net uvhs_syscnt_path \
-    uvhs_syscnt_time_nets uvhs_async_llc uvhs_nocmisc_root \
+    uvhs_syscnt_time_nets uvhs_async_llc uvhs_async_memctrl_on_f0 uvhs_nocmisc_root \
     uvhs_llc_clock_enable_net uvhs_llc_clock_enable_pin
