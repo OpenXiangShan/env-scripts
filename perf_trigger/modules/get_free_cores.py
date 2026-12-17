@@ -42,8 +42,7 @@ def get_usable_cores():
     return os.sched_getaffinity(0)
 
 
-def get_bound_core_counts():
-    counts = Counter()
+def iter_bound_processes():
     for proc in psutil.process_iter(["cpu_affinity", "status", "name"]):
         try:
             affinity = proc.info["cpu_affinity"]
@@ -55,9 +54,15 @@ def get_bound_core_counts():
                 and proc.cmdline()[:1] == [RESERVATION_NAME]
             ):
                 continue
-            counts.update(affinity)
+            yield proc
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             pass
+
+
+def get_bound_core_counts():
+    counts = Counter()
+    for proc in iter_bound_processes():
+        counts.update(proc.info["cpu_affinity"])
     return counts
 
 
