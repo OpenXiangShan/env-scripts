@@ -9,11 +9,12 @@ import os
 from pathlib import Path
 import random
 import re
+import subprocess
 import time
 
 from modules.gcpt import GCPT
 from modules.lock import Heartbeat, FakeLock
-from modules.server import Server
+from modules.server import Server, path_for_numa
 from modules.spec import Spec, get_benchmarks, get_int_benchmarks, get_fp_benchmarks
 from modules.types import EmuConfig, FreeCoreInfo
 from modules.tracker import Tracker
@@ -194,6 +195,7 @@ class XiangShan:
         emu_path: Path,
         nemu_so_path: Path | None,
         server_list: str,
+        numa_copy: int = 0,
     ) -> None:
         # Do not use open servers unless explicitly specified, as they are too slow
         if server_list == "all" or server_list == "node" or server_list == "":
@@ -206,8 +208,21 @@ class XiangShan:
                 if server not in SERVER_POOL:
                     raise ValueError(f"Server {server} is not in the server pool")
 
+        if numa_copy > 0:
+            # initialize per-numa binaries
+            for source_path in (emu_path, nemu_so_path):
+                if source_path is None:
+                    continue
+                for i in range(numa_copy):
+                    target_path = path_for_numa(source_path, i)
+                    if target_path.exists():
+                        continue
+                    tmp_path = Path(f"{target_path}.tmp")
+                    subprocess.run(["cp", str(source_path), str(tmp_path)], check=True)
+                    tmp_path.replace(target_path)
+
         self.servers = [
-            Server(hostname, emu_path, self.tracker, nemu_so_path)
+            Server(hostname, emu_path, self.tracker, nemu_so_path, numa_copy)
             for hostname in server_pool
         ]
 
@@ -433,14 +448,25 @@ class XiangShan:
         server_list: str,
         emu_config: EmuConfig,
         parallel: int,
+        numa_copy: int = 0,
     ) -> None:
         try:
             self.__init_tracker()
-            self.__init_servers(
-                emu_path,
-                nemu_so_path,
-                server_list,
+            init_lock = Heartbeat(
+                "init_servers", Path(__file__).resolve().parent, HEARTBEAT_INTERVAL
             )
+            try:
+                while not init_lock.try_acquire():
+                    logging.info("Another instance is initializing servers, waiting...")
+                    time.sleep(HEARTBEAT_INTERVAL)
+                self.__init_servers(
+                    emu_path,
+                    nemu_so_path,
+                    server_list,
+                    numa_copy,
+                )
+            finally:
+                init_lock.release()
             self.__reorder_by_eta()
             self.__run(emu_config, parallel)
         except KeyboardInterrupt as e:
@@ -744,6 +770,13 @@ def main():
         default=256,
         help="Number of max parallel checkpoints to run, default 256",
     )
+    parser.add_argument(
+        "--numa-copy",
+        type=int,
+        default=2,
+        help="Copy EMU/nemu.so per numa-node to prevent cross-numa instruction fetches "
+        "(default: 2; set to match the worker topology)",
+    )
 
     # report configs
     parser.add_argument(
@@ -916,6 +949,7 @@ def main():
                     max_cycles=args.max_cycles,
                 ),
                 parallel=args.parallel,
+                numa_copy=args.numa_copy,
             )
 
         if args.report:

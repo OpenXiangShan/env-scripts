@@ -51,6 +51,10 @@ sys.exit(status if status >= 0 else 128 - status)
 """
 
 
+def path_for_numa(path: Path, mem_node: int) -> Path:
+    return Path(f"{path}.numa{mem_node}")
+
+
 class Server:
     def __init__(
         self,
@@ -58,6 +62,7 @@ class Server:
         emu_path: Path,
         tracker: Tracker,
         nemu_so_path: Path | None = None,
+        numa_copy: int = 0,
     ):
         self.hostname = hostname
         self.emu_path = emu_path
@@ -68,6 +73,7 @@ class Server:
         )
         self.cached_timestamp: float = 0.0
         self.tracker = tracker
+        self.numa_copy = numa_copy
 
     def __str__(self) -> str:
         return self.hostname
@@ -362,6 +368,14 @@ class Server:
             )
         return p
 
+    def __path_for_numa(self, path: Path, mem_node: int) -> Path:
+        if self.numa_copy <= 0:
+            return path
+        p = path_for_numa(path, mem_node)
+        if self.run(["test", "-e", shlex.quote(str(p))]).returncode == 0:
+            return p
+        return path
+
     def run_gcpt(
         self,
         gcpt: GCPT,
@@ -388,7 +402,7 @@ class Server:
                     else []
                 )
                 + [
-                    str(self.emu_path),
+                    str(self.__path_for_numa(self.emu_path, free_cores.mem_node)),
                     "-W",
                     str(emu_config.warmup) if not emu_config.dry_run else "1000",
                     "-I",
@@ -399,7 +413,12 @@ class Server:
                     str(random.randint(0, 9999)),
                 ]
                 + (
-                    ["--diff", str(self.nemu_so_path)]
+                    [
+                        "--diff",
+                        str(
+                            self.__path_for_numa(self.nemu_so_path, free_cores.mem_node)
+                        ),
+                    ]
                     if self.nemu_so_path
                     else ["--no-diff"]
                 )
@@ -482,12 +501,15 @@ class Server:
                 proc.wait()
 
     def initialize_open(self, source_path: Path, target_path: Path):
-        """Open servers does not share the same nfs with node, rsync emu to server target_path"""
+        """
+        Open servers does not share the same nfs with node, rsync emu to server target_path
+        Also initialize per-numa copies if self.numa_copy != 0
+        Note this MUST be called within a per-target_path lock
+        """
         assert self.hostname.startswith("open")
 
         source_path = source_path.resolve()
 
-        # Skip if already exists
         p = self.run(
             [
                 "test",
@@ -499,80 +521,36 @@ class Server:
             logging.info(
                 "File already exists on open server (%s), skip copying.", target_path
             )
-            return
+        else:
+            # Ensure remote parent directory exists
+            self.run(
+                ["mkdir", "-p", shlex.quote(str(target_path.parent))],
+                check=True,
+            )
 
-        # Ensure remote parent directory exists
-        self.run(
-            ["mkdir", "-p", shlex.quote(str(target_path.parent))],
-            check=True,
-        )
+            tmp_path = Path(f"{target_path}.tmp")
 
-        lock_path = Path(f"{target_path}.copy.lock")
-        tmp_path = Path(f"{target_path}.tmp")
-
-        lock_state = "BLOCKED"
-        try:
-            lr = self.run(
+            # Copy locally via rsync, then atomically move into place.
+            subprocess.run(
                 [
-                    "bash",
-                    "-lc",
-                    (
-                        "umask 077 >/dev/null; LOCK="
-                        + shlex.quote(str(lock_path))
-                        + '; if mkdir "$LOCK"; then echo ACQUIRED; else echo BLOCKED; fi'
-                    ),
+                    "rsync",
+                    "-a",
+                    str(source_path),
+                    f"{self.hostname}:{tmp_path}",
                 ],
                 check=True,
             )
-            if lr.stdout is not None:
-                lock_state = lr.stdout.read().decode().strip() or "BLOCKED"
-        except RuntimeError as e:
-            logging.error(e)
-            lock_state = "BLOCKED"
+            self.run(
+                [
+                    "mv",
+                    "-f",
+                    shlex.quote(str(tmp_path)),
+                    shlex.quote(str(target_path)),
+                ],
+                check=True,
+            )
 
-        if lock_state == "ACQUIRED":
-            try:
-                # emu_path is a file: copy via rsync, then atomically move into place
-                subprocess.run(  # do not use self.run, we need this locally
-                    [
-                        "rsync",
-                        "-a",
-                        str(source_path),
-                        f"{self.hostname}:{tmp_path}",
-                    ],
-                    check=True,
-                )
-
-                self.run(
-                    [
-                        "mv",
-                        "-f",
-                        shlex.quote(str(tmp_path)),
-                        shlex.quote(str(target_path)),
-                    ],
-                    check=True,
-                )
-            except (RuntimeError, subprocess.CalledProcessError) as e:
-                logging.error(e)
-            finally:
-                # Always release lock
-                self.run(["rmdir", shlex.quote(str(lock_path))])
-        else:
-            # Another process is copying; wait until path exists or lock disappears
-            deadline = time.monotonic() + 300  # 5 minutes timeout
-            while time.monotonic() < deadline:
-                cr = self.run(
-                    [
-                        "test",
-                        "-e",
-                        shlex.quote(str(target_path)),
-                    ]
-                )
-                if cr.returncode == 0:
-                    break
-                time.sleep(1)
-
-        # Final verify
+        # Verify
         self.run(
             [
                 "test",
@@ -581,6 +559,32 @@ class Server:
             ],
             check=True,
         )
+
+        if self.numa_copy > 0:
+            for i in range(self.numa_copy):
+                numa_path = path_for_numa(target_path, i)
+                if self.run(["test", "-e", shlex.quote(str(numa_path))]).returncode == 0:
+                    continue
+                tmp_path = Path(f"{numa_path}.tmp")
+                self.run(
+                    [
+                        "cp",
+                        "-f",
+                        shlex.quote(str(target_path)),
+                        shlex.quote(str(tmp_path)),
+                    ],
+                    check=True,
+                )
+                self.run(
+                    [
+                        "mv",
+                        "-f",
+                        shlex.quote(str(tmp_path)),
+                        shlex.quote(str(numa_path)),
+                    ],
+                    check=True,
+                )
+
         logging.info(
             "Copied %s to open server (%s) successfully.",
             source_path.name,
