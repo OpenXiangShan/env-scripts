@@ -453,13 +453,7 @@ class Server:
                 if interrupted:
                     signal.raise_signal(signal.SIGINT)
         self.tracker.info("Started %s on %s", gcpt, self.hostname)
-        self.tracker.debug(
-            "Assigned cores %d-%d (total %d) on mem node %d",
-            free_cores.start,
-            free_cores.end,
-            free_cores.total,
-            free_cores.mem_node,
-        )
+        self.tracker.debug("  on core %d-%d", free_cores.start, free_cores.end)
 
     @staticmethod
     def stop_all(servers: list["Server"]) -> None:

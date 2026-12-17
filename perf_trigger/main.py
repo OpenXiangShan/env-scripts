@@ -378,14 +378,15 @@ class XiangShan:
                     free_cores = server.get_cached_free_cores(emu_config.threads)
                     if free_cores.free:
                         free_server = server
-                        self.tracker.debug("Get cached free cores")
                         break
                 # no, check if a server can alloc enough free core
                 else:
                     for server in self.servers:
                         free_cores = server.get_free_cores(emu_config.threads)
                         if free_cores.free:
-                            self.tracker.debug("Allocated free cores")
+                            self.tracker.debug(
+                                f"Allocated free cores {free_cores.start}-{free_cores.end} on numa node ${free_cores.mem_node} ({free_cores.total} in total)"
+                            )
                             free_server = server
                             break
                 # still no, wait and retry
