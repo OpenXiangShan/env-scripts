@@ -51,6 +51,10 @@ sys.exit(status if status >= 0 else 128 - status)
 """
 
 
+def path_for_numa(path: Path, mem_node: int) -> Path:
+    return Path(f"{path}.numa{mem_node}")
+
+
 class Server:
     def __init__(
         self,
@@ -58,6 +62,7 @@ class Server:
         emu_path: Path,
         tracker: Tracker,
         nemu_so_path: Path | None = None,
+        numa_copy: int = 0,
     ):
         self.hostname = hostname
         self.emu_path = emu_path
@@ -67,6 +72,7 @@ class Server:
             free=False, mem_node=0, start=0, end=0, total=0
         )
         self.tracker = tracker
+        self.numa_copy = numa_copy
 
     def __str__(self) -> str:
         return self.hostname
@@ -356,6 +362,14 @@ class Server:
             )
         return p
 
+    def __path_for_numa(self, path: Path, mem_node: int) -> Path:
+        if self.numa_copy <= 0:
+            return path
+        p = path_for_numa(path, mem_node)
+        if self.run(["test", "-e", shlex.quote(str(p))]).returncode == 0:
+            return p
+        return path
+
     def run_gcpt(
         self,
         gcpt: GCPT,
@@ -382,7 +396,7 @@ class Server:
                     else []
                 )
                 + [
-                    str(self.emu_path),
+                    str(self.__path_for_numa(self.emu_path, free_cores.mem_node)),
                     "-W",
                     str(emu_config.warmup) if not emu_config.dry_run else "1000",
                     "-I",
@@ -393,7 +407,12 @@ class Server:
                     str(random.randint(0, 9999)),
                 ]
                 + (
-                    ["--diff", str(self.nemu_so_path)]
+                    [
+                        "--diff",
+                        str(
+                            self.__path_for_numa(self.nemu_so_path, free_cores.mem_node)
+                        ),
+                    ]
                     if self.nemu_so_path
                     else ["--no-diff"]
                 )
@@ -581,6 +600,22 @@ class Server:
             ],
             check=True,
         )
+
+        if self.numa_copy > 0:
+            for i in range(self.numa_copy):
+                self.run(
+                    [
+                        "cp",
+                        "-f",
+                        shlex.quote(str(target_path)),
+                        shlex.quote(
+                            # do not use self.__path_for_numa as the path does not exists yet
+                            str(path_for_numa(target_path, i))
+                        ),
+                    ],
+                    check=True,
+                )
+
         logging.info(
             "Copied %s to open server (%s) successfully.",
             source_path.name,
