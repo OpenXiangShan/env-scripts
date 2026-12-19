@@ -376,11 +376,23 @@ def print_instance(instance: InstanceStatus, verbose: int) -> None:
 def print_status(result: Status, verbose: int) -> None:
     """Render group summaries and progressively detailed runner activity."""
     print(f"{result['hostname']}: {len(result['groups'])} groups")
+    summaries: list[tuple[dict[str, object], int, int, int, int, list[str]]] = []
     for group in result["groups"]:
         states = [status_label(instance) for instance in group["instances"]]
         started = states.count("IDLE") + states.count("RUNNING")
         stopped = states.count("STOPPED")
         failure = states.count("FAILURE")
+        summaries.append((group, started, stopped, failure, group["count"], states))
+    if not verbose and summaries:
+        name_width = max(len(str(row[0]["name"])) for row in summaries)
+        widths = [
+            max(len(str(row[index])) for row in summaries)
+            for index in (1, 2, 3, 4)
+        ]
+    else:
+        name_width = 0
+        widths = [0, 0, 0, 0]
+    for group, started, stopped, failure, total, states in summaries:
         if verbose:
             summary = (
                 f"{started} started ({states.count('IDLE')} idle, "
@@ -388,8 +400,14 @@ def print_status(result: Status, verbose: int) -> None:
                 f"{failure} failure"
             )
         else:
-            summary = f"{started} started, {stopped} stopped, {failure} failure"
-        print(f"  {group['name']}: {summary} / {group['count']} total")
+            summary = (
+                f"{started:>{widths[0]}} started, "
+                f"{stopped:>{widths[1]}} stopped, "
+                f"{failure:>{widths[2]}} failure / "
+                f"{total:>{widths[3]}} total"
+            )
+        group_name = f"{group['name']:<{name_width}}" if not verbose else group["name"]
+        print(f"  {group_name}: {summary}")
         if verbose:
             for instance in group["instances"]:
                 print_instance(instance, verbose)
