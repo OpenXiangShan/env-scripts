@@ -341,8 +341,10 @@ def print_instance(instance: InstanceStatus, verbose: int) -> None:
         fields = [("Reason", compact)]
     else:
         compact = ""
-    suffix = f" {' '.join(compact.splitlines())}" if verbose == 1 and compact else ""
-    print(f"    {instance['name']}: {state}{suffix}")
+    line = f"    {instance['name']}: {state:<7}"
+    if verbose == 1 and compact:
+        line += f" {' '.join(compact.splitlines())}"
+    print(line.rstrip())
     if verbose >= 2:
         for label, value in fields:
             lines = value.splitlines() or ["-"]
@@ -361,13 +363,17 @@ def print_status(result: Status, verbose: int) -> None:
     print(f"{result['hostname']}: {len(result['groups'])} groups")
     for group in result["groups"]:
         states = [status_label(instance) for instance in group["instances"]]
+        started = states.count("IDLE") + states.count("RUNNING")
+        stopped = states.count("STOPPED")
+        failure = states.count("FAILURE")
         if verbose:
             summary = (
-                f"{states.count('STOPPED')} stopped, {states.count('IDLE')} idle, "
-                f"{states.count('RUNNING')} running, {states.count('FAILURE')} failure"
+                f"{started} started ({states.count('IDLE')} idle, "
+                f"{states.count('RUNNING')} running), {stopped} stopped, "
+                f"{failure} failure"
             )
         else:
-            summary = f"{states.count('IDLE') + states.count('RUNNING')} started"
+            summary = f"{started} started, {stopped} stopped, {failure} failure"
         print(f"  {group['name']}: {summary} / {group['count']} total")
         if verbose:
             for instance in group["instances"]:
