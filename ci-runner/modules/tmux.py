@@ -51,10 +51,14 @@ def descendants(pid: int, table: dict[int, Process]) -> set[int]:
         found = expanded
 
 
-def assert_no_unmanaged_process(path: Path, allowed: Collection[int] = ()) -> None:
+def assert_no_unmanaged_process(
+    path: Path,
+    allowed: Collection[int] = (),
+    table: dict[int, Process] | None = None,
+) -> None:
     """Reject runner processes using a directory outside managed ancestry."""
     path = Path(path).resolve()
-    table = processes()
+    table = table if table is not None else processes()
     for pid, value in table.items():
         if pid in allowed or not re.search(
             r"Runner\.(Listener|Worker)|(?:^|[/ ])(?:run|runsvc|run-helper)\.sh(?: |$)",
@@ -142,6 +146,7 @@ class Tmux:
         """Bind tmux resource names to a manager root and hostname."""
         self.root = root
         self.hostname = hostname
+        self._output_cache: dict[str, str] = {}
 
     def key(self, name: str) -> str:
         """Derive a stable ownership key for a runner group."""
@@ -159,8 +164,12 @@ class Tmux:
         """Execute a tmux command and optionally check its exit status."""
         return execute(["tmux", *arguments], check=check)
 
-    def pane(self, name: str, index: int, path: Path) -> Pane | None:
-        """Locate the unique pane matching a runner's ownership metadata."""
+    def begin_observation(self) -> None:
+        """Discard pane output cached during the previous status query."""
+        self._output_cache.clear()
+
+    def panes(self) -> dict[tuple[str, int], Pane]:
+        """Read all pane ownership metadata in one tmux request."""
         result = self.call(
             "list-panes",
             "-a",
@@ -170,39 +179,68 @@ class Tmux:
         )
         if result.returncode:
             if "no server running" in result.stderr or "No such file" in result.stderr:
-                return None
+                return {}
             raise ManagerError(f"Cannot inspect tmux: {result.stderr.strip()}")
-        matches: list[Pane] = []
+        matches: dict[tuple[str, int], Pane] = {}
         for line in result.stdout.splitlines():
             fields = line.split("\t")
             if len(fields) != 7:
                 continue
             session, pane, pid, dead, key, runner_index, directory = fields
-            if key == self.key(name) and runner_index == str(index):
-                if directory != str(path) or session != self.session(name):
-                    raise ManagerError(f"Conflicting tmux identity for {name}[{index}]")
-                matches.append(
-                    {
-                        "id": pane,
-                        "pid": int(pid),
-                        "dead": dead == "1",
-                        "session": session,
-                    }
+            if not key:
+                continue
+            try:
+                identity = (key, int(runner_index))
+                parsed: Pane = {
+                    "id": pane,
+                    "pid": int(pid),
+                    "dead": dead == "1",
+                    "session": session,
+                    "path": directory,
+                }
+            except ValueError:
+                continue
+            if identity in matches:
+                raise ManagerError(
+                    f"Multiple tmux panes claim {key}[{runner_index}]"
                 )
-        if len(matches) > 1:
-            raise ManagerError(f"Multiple tmux panes claim {name}[{index}]")
-        return matches[0] if matches else None
+            matches[identity] = parsed
+        return matches
 
-    def state(self, name: str, instance: Instance) -> tuple[RunnerState, Pane | None]:
+    def pane(
+        self,
+        name: str,
+        index: int,
+        path: Path,
+        panes: dict[tuple[str, int], Pane] | None = None,
+    ) -> Pane | None:
+        """Locate the pane matching a runner's ownership metadata."""
+        all_panes = panes if panes is not None else self.panes()
+        pane = all_panes.get((self.key(name), index))
+        if pane and (
+            pane["session"] != self.session(name)
+            or str(path) != pane["path"]
+        ):
+            raise ManagerError(f"Conflicting tmux identity for {name}[{index}]")
+        return pane
+
+    def state(
+        self,
+        name: str,
+        instance: Instance,
+        pane: Pane | None = None,
+        table: dict[int, Process] | None = None,
+    ) -> tuple[RunnerState, Pane | None]:
         """Observe runner activity from pane state, processes and output."""
         path = Path(instance["path"])
-        pane = self.pane(name, instance["index"], path)
+        if pane is None:
+            pane = self.pane(name, instance["index"], path)
         if not pane or pane["dead"]:
-            assert_no_unmanaged_process(path)
+            assert_no_unmanaged_process(path, table=table)
             return "stopped", pane
-        table = processes()
+        table = table if table is not None else processes()
         family = descendants(pane["pid"], table)
-        assert_no_unmanaged_process(path, family)
+        assert_no_unmanaged_process(path, family, table)
         process = table.get(pane["pid"])
         if process and process["command"].strip() == "sleep 2147483647":
             return "stopped", pane
@@ -210,8 +248,16 @@ class Tmux:
             "Runner.Worker" in table[pid]["command"] for pid in family if pid in table
         ):
             return "busy", pane
-        output = self.call("capture-pane", "-pJ", "-S", "-", "-t", pane["id"]).stdout
+        output = self._capture(pane)
         return parse_runner_output(output)["state"], pane
+
+    def _capture(self, pane: Pane) -> str:
+        """Capture a pane once per status query and reuse the result."""
+        if pane["id"] not in self._output_cache:
+            self._output_cache[pane["id"]] = self.call(
+                "capture-pane", "-pJ", "-S", "-", "-t", pane["id"]
+            ).stdout
+        return self._output_cache[pane["id"]]
 
     def start(self, name: str, instance: Instance, proxy: Sequence[str]) -> None:
         """Start a stopped runner without duplicating an active process."""
@@ -275,14 +321,14 @@ class Tmux:
         details = parse_runner_output("")
         if pane is None or pane["dead"] or state == "stopped":
             return details
-        output = self.call("capture-pane", "-pJ", "-S", "-", "-t", pane["id"]).stdout
+        output = self._capture(pane)
         return parse_runner_output(output)
 
     def tail(self, pane: Pane | None) -> str:
         """Capture the last five log lines without trailing empty pane rows."""
         if pane is None:
             return ""
-        output = self.call("capture-pane", "-pJ", "-S", "-", "-t", pane["id"]).stdout
+        output = self._capture(pane)
         if pane["dead"]:
             output = re.sub(r"(?:^|\n)Pane is dead \([^\n]*\)\s*$", "", output)
         return "\n".join(output.rstrip().splitlines()[-5:])

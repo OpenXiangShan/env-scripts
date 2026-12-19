@@ -106,6 +106,7 @@ class Pane(TypedDict):
     pid: int
     dead: bool
     session: str
+    path: str
 
 
 class Process(TypedDict):

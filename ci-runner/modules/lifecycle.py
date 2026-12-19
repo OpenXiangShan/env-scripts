@@ -30,7 +30,7 @@ from .models import (
 from .packages import Packages
 from .preview import Preview
 from .storage import Store
-from .tmux import Tmux, assert_no_unmanaged_process
+from .tmux import Tmux, assert_no_unmanaged_process, processes
 
 
 class Manager:
@@ -140,8 +140,10 @@ class Manager:
 
     def run(self, arguments: Arguments) -> Status | None:
         """Dispatch a validated command while serializing state mutations."""
-        if arguments.command in ("status", "info"):
+        if arguments.command == "status":
             return self.status(arguments.name, verbose=arguments.verbose)
+        if arguments.command == "info":
+            return self.info(arguments.name)
         if arguments.command == "clean":
             Cleaner(self.root).run(arguments.dry_run)
             return None
@@ -629,6 +631,9 @@ class Manager:
         groups = self.store.load()
         if selected and selected not in groups:
             raise ManagerError(f"Unknown runner group: {selected}")
+        self.tmux.begin_observation()
+        panes = self.tmux.panes()
+        process_table = processes()
         result: Status = {"hostname": self.store.hostname, "groups": []}
         for name, group in sorted(groups.items()):
             if selected and name != selected:
@@ -665,7 +670,12 @@ class Manager:
                     row["result"] = None
                 try:
                     self.registered(name, instance, group)
-                    row["state"], pane = self.tmux.state(name, instance)
+                    pane = self.tmux.pane(
+                        name, instance["index"], Path(instance["path"]), panes
+                    )
+                    row["state"], pane = self.tmux.state(
+                        name, instance, pane=pane, table=process_table
+                    )
                     if pane:
                         row["tmux"] = f"{pane['session']} {pane['id']}"
                     if failure := self.tmux.failure(pane):
@@ -696,6 +706,48 @@ class Manager:
                         row["tail"] = self.tmux.tail(pane)
                     except ManagerError as error:
                         row["tail"] = f"Unavailable: {error}"
+                summary["instances"].append(row)
+            result["groups"].append(summary)
+        return result
+
+    def info(self, selected: str | None = None) -> Status:
+        """Collect installation metadata without probing runner processes."""
+        groups = self.store.load()
+        if selected and selected not in groups:
+            raise ManagerError(f"Unknown runner group: {selected}")
+        panes = self.tmux.panes()
+        result: Status = {"hostname": self.store.hostname, "groups": []}
+        for name, group in sorted(groups.items()):
+            if selected and name != selected:
+                continue
+            summary: GroupStatus = {
+                "name": name,
+                "count": group["count"],
+                "pending": None,
+                "instances": [],
+            }
+            pending = group.get("pending")
+            if pending:
+                summary["pending"] = {
+                    "kind": pending["kind"],
+                    "target": pending["target"],
+                    "phase": pending.get("phase"),
+                }
+            for instance in self.store.instances(name, group):
+                package = self.store.data["packages"].get(instance.get("package", ""))
+                row: InstanceStatus = {
+                    "index": instance["index"],
+                    "name": instance["name"],
+                    "directory": instance["path"],
+                    "version": package["version"] if package else "unknown",
+                    "tmux": None,
+                    "state": "unknown",
+                }
+                pane = self.tmux.pane(
+                    name, instance["index"], Path(instance["path"]), panes
+                )
+                if pane:
+                    row["tmux"] = f"{pane['session']} {pane['id']}"
                 summary["instances"].append(row)
             result["groups"].append(summary)
         return result
