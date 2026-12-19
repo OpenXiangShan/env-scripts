@@ -260,7 +260,7 @@ def parser() -> argparse.ArgumentParser:
     )
     imported.add_argument("--proxy-command", type=proxy_command)
     clean = commands.add_parser(
-        "clean", help="Remove packages unreferenced by any state/*.json"
+        "clean", help="Remove packages unreferenced by runner state"
     )
     for command in (
         create,
@@ -453,6 +453,9 @@ def print_action_result(result: dict[str, object]) -> None:
             f"{restarted} failure runners restarted ({unchanged} unchanged / {total} total)"
         )
     elif command == "update":
+        if not rows:
+            print("0 updated (0 groups)")
+            return
         targets: dict[str, dict[str, list[int]]] = {}
         for row in rows:
             old = str(row.get("old_version", "unknown"))

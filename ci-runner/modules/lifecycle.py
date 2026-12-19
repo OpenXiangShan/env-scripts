@@ -169,7 +169,8 @@ class Manager:
         if not names:
             if arguments.dry_run:
                 print("[DRY RUN] No runner groups found; no changes")
-            return None
+                return None
+            return {"command": arguments.command, "outcomes": []}
         outcomes: list[dict[str, Any]] = []
         for name in names:
             context = (
