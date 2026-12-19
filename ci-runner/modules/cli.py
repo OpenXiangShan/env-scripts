@@ -412,6 +412,64 @@ def print_remote_status(root: Path, arguments: Arguments) -> int:
     return int(failed)
 
 
+def print_action_result(result: dict[str, object]) -> None:
+    """Render concise counts for a completed lifecycle command."""
+    command = result.get("command")
+    outcomes = result.get("outcomes")
+    if not isinstance(outcomes, list):
+        print(f"{command}: complete")
+        return
+    rows = [row for row in outcomes if isinstance(row, dict)]
+    if command == "start":
+        started = sum(int(row.get("started", 0)) for row in rows)
+        already = sum(int(row.get("already", 0)) for row in rows)
+        total = sum(int(row.get("total", 0)) for row in rows)
+        print(f"{started} started ({already} already started / {total} total)")
+    elif command == "stop":
+        stopped = sum(int(row.get("stopped", 0)) for row in rows)
+        already = sum(int(row.get("already", 0)) for row in rows)
+        total = sum(int(row.get("total", 0)) for row in rows)
+        print(f"{stopped} stopped ({already} already stopped / {total} total)")
+    elif command == "update":
+        targets: dict[str, dict[str, list[int]]] = {}
+        for row in rows:
+            old = str(row.get("old_version", "unknown"))
+            new = str(row.get("new_version", "unknown"))
+            target = targets.setdefault(new, {"paths": {}, "already": [0], "total": [0]})
+            target["paths"][old] = [
+                target["paths"].get(old, [0])[0] + int(row.get("updated", 0))
+            ]
+            target["already"][0] += int(row.get("already", 0))
+            target["total"][0] += int(row.get("total", 0))
+        for new, target in targets.items():
+            paths = [
+                f"{count[0]} updated {old}->{new}"
+                for old, count in target["paths"].items()
+                if old != new and count[0]
+            ]
+            if not paths:
+                paths.append(f"0 updated ->{new}")
+            print(
+                f"{', '.join(paths)} ({target['already'][0]} already at {new} / "
+                f"{target['total'][0]} total)"
+            )
+    elif command == "create":
+        created = sum(int(row.get("created", 0)) for row in rows)
+        already = sum(int(row.get("already", 0)) for row in rows)
+        total = sum(int(row.get("total", 0)) for row in rows)
+        print(f"{created} created ({already} already present / {total} total)")
+    elif command == "remove":
+        removed = sum(int(row.get("removed", 0)) for row in rows)
+        already = sum(int(row.get("already", 0)) for row in rows)
+        total = sum(int(row.get("total", 0)) for row in rows)
+        print(f"{removed} removed ({already} remaining / {total} before)")
+    elif command == "import":
+        imported = sum(int(row.get("imported", 0)) for row in rows)
+        print(f"{imported} imported")
+    else:
+        print(f"{command}: complete")
+
+
 def main(root: Path, argv: Sequence[str] | None = None) -> int:
     """Parse a command, execute it and render its result or error."""
     arguments = parse_arguments(argv)
@@ -427,9 +485,12 @@ def main(root: Path, argv: Sequence[str] | None = None) -> int:
                 print_info(result)
             else:
                 print_status(result, arguments.verbose)
+        elif arguments.dry_run:
+            print(f"{arguments.command}: preview complete")
+        elif isinstance(result, dict):
+            print_action_result(result)
         else:
-            suffix = "preview complete" if arguments.dry_run else "complete"
-            print(f"{arguments.command}: {suffix}")
+            print(f"{arguments.command}: complete")
         return 0
     except KeyboardInterrupt:
         print(

@@ -138,7 +138,7 @@ class Manager:
                     "Use update to change an existing group's runner package"
                 )
 
-    def run(self, arguments: Arguments) -> Status | None:
+    def run(self, arguments: Arguments) -> Status | dict[str, Any] | None:
         """Dispatch a validated command while serializing state mutations."""
         if arguments.command == "status":
             return self.status(arguments.name, verbose=arguments.verbose)
@@ -152,8 +152,11 @@ class Manager:
         )
         with context as groups:
             if arguments.command == "import":
-                self.import_group(arguments, groups)
-                return None
+                imported = self.import_group(arguments, groups)
+                return {
+                    "command": arguments.command,
+                    "outcomes": [{"imported": imported}],
+                }
             names = (
                 sorted(groups)
                 if arguments.command in ("start", "stop", "update")
@@ -164,6 +167,7 @@ class Manager:
                 if arguments.dry_run:
                     print("[DRY RUN] No runner groups found; no changes")
                 return None
+            outcomes: list[dict[str, Any]] = []
             for name in names:
                 requested = replace(arguments, name=name)
                 group = groups.get(name)
@@ -205,11 +209,53 @@ class Manager:
                         requested, group, groups, self.check_paths, self.registered
                     )
                     continue
+                before_count = group["count"]
+                before_package = group.get("package")
                 if arguments.command in ("create", "remove", "update"):
                     self.reconcile(requested, name, group, groups)
                 else:
-                    self.control(requested, name, group)
-        return None
+                    outcomes.append(self.control(requested, name, group))
+                    continue
+                after_count = group["count"] if name in groups else 0
+                after_package = group.get("package") if name in groups else None
+                old_info = self.store.data["packages"].get(before_package or "")
+                new_info = self.store.data["packages"].get(after_package or "")
+                if arguments.command == "create":
+                    outcomes.append(
+                        {
+                            "name": name,
+                            "created": max(0, after_count - before_count),
+                            "already": min(before_count, after_count),
+                            "total": after_count,
+                        }
+                    )
+                elif arguments.command == "remove":
+                    outcomes.append(
+                        {
+                            "name": name,
+                            "removed": max(0, before_count - after_count),
+                            "already": after_count,
+                            "total": before_count,
+                        }
+                    )
+                else:
+                    already = (
+                        after_count
+                        if before_package is not None
+                        and before_package == after_package
+                        else 0
+                    )
+                    outcomes.append(
+                        {
+                            "name": name,
+                            "updated": max(0, after_count - already),
+                            "already": already,
+                            "total": after_count,
+                            "old_version": old_info["version"] if old_info else "unknown",
+                            "new_version": new_info["version"] if new_info else "unknown",
+                        }
+                    )
+        return {"command": arguments.command, "outcomes": outcomes}
 
     def reconcile(
         self, arguments: Arguments, name: str, group: Group, groups: Groups
@@ -497,11 +543,12 @@ class Manager:
             self.store.save()
             print(f"Configured {item['name']}", flush=True)
 
-    def control(self, arguments: Arguments, name: str, group: Group) -> None:
+    def control(self, arguments: Arguments, name: str, group: Group) -> dict[str, Any]:
         """Start or stop a group while preserving retry progress."""
         instances = self.store.instances(name, group)
         for instance in instances:
             self.registered(name, instance, group)
+        states = [self.tmux.state(name, instance)[0] for instance in instances]
         if not group.get("pending"):
             group["pending"] = {
                 "kind": arguments.command,
@@ -523,8 +570,23 @@ class Manager:
             )
         del group["pending"]
         self.store.save()
+        if arguments.command == "start":
+            already = sum(state != "stopped" for state in states)
+            return {
+                "name": name,
+                "started": len(instances) - already,
+                "already": already,
+                "total": len(instances),
+            }
+        already = sum(state == "stopped" for state in states)
+        return {
+            "name": name,
+            "stopped": len(instances) - already,
+            "already": already,
+            "total": len(instances),
+        }
 
-    def import_group(self, arguments: Arguments, groups: Groups) -> None:
+    def import_group(self, arguments: Arguments, groups: Groups) -> int:
         """Adopt existing registered instances after confirming they are stopped."""
         name = arguments.name
         count = arguments.count
@@ -596,7 +658,7 @@ class Manager:
                 )
             if arguments.dry_run:
                 print(f"[DRY RUN] {name} is already imported; no changes")
-            return
+            return 0
         self.check_paths(name, {**group, "count": 0}, 0, groups)
         for other_name, other in groups.items():
             for other_path in self.reserved_paths(other_name, other):
@@ -624,7 +686,7 @@ class Manager:
             )
         groups[name] = group
         self.store.save()
-        print(f"Imported {count} runners as {name}")
+        return count
 
     def status(self, selected: str | None = None, verbose: int = 0) -> Status:
         """Collect live status and pending-operation summaries for this host."""
