@@ -149,6 +149,8 @@ class Tmux:
         self.root = root
         self.hostname = hostname
         self._output_cache: dict[str, str] = {}
+        self._prioritized_pids: set[int] = set()
+        self._prioritized_servers = False
 
     def key(self, name: str) -> str:
         """Derive a stable ownership key for a runner group."""
@@ -169,6 +171,8 @@ class Tmux:
     def begin_observation(self) -> None:
         """Discard pane output cached during the previous status query."""
         self._output_cache.clear()
+        self._prioritized_pids.clear()
+        self._prioritized_servers = False
 
     def panes(self) -> dict[tuple[str, int], Pane]:
         """Read all pane ownership metadata in one tmux request."""
@@ -286,11 +290,17 @@ class Tmux:
         """Lower OOM scores for tmux and a managed pane's process family."""
         table = table if table is not None else processes()
         managed = descendants(pane["pid"], table) if pane else set()
-        for pid, process in table.items():
-            if pid in managed or re.search(
-                r"(?:^|/)tmux(?:: server| server)(?: |$)", process["command"]
-            ):
-                self._adjust_oom_score(pid)
+        if not self._prioritized_servers:
+            for pid, process in table.items():
+                if re.search(
+                    r"(?:^|/)tmux(?:: server| server)(?: |$)", process["command"]
+                ):
+                    self._adjust_oom_score(pid)
+                    self._prioritized_pids.add(pid)
+            self._prioritized_servers = True
+        for pid in managed - self._prioritized_pids:
+            self._adjust_oom_score(pid)
+            self._prioritized_pids.add(pid)
 
     def _runner_command(self, proxy: Sequence[str]) -> str:
         """Wrap runner startup so child processes inherit the preferred OOM score."""
