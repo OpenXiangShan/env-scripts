@@ -183,6 +183,10 @@ def parser() -> argparse.ArgumentParser:
     stop = commands.add_parser("stop", help="Wait for idle runners and stop them")
     stop.add_argument("name", type=valid_name, nargs="?")
     stopping_options(stop)
+    restart_failure = commands.add_parser(
+        "restart-failure", help="Restart runners whose observed status is failure"
+    )
+    restart_failure.add_argument("name", type=valid_name, nargs="?")
     status = commands.add_parser(
         "status", help="Inspect local or remote runner activity"
     )
@@ -258,7 +262,18 @@ def parser() -> argparse.ArgumentParser:
     clean = commands.add_parser(
         "clean", help="Remove packages unreferenced by any state/*.json"
     )
-    for command in (create, start, stop, status, info, update, remove, imported, clean):
+    for command in (
+        create,
+        start,
+        stop,
+        restart_failure,
+        status,
+        info,
+        update,
+        remove,
+        imported,
+        clean,
+    ):
         command.add_argument(
             "--dry-run",
             action="store_true",
@@ -430,6 +445,13 @@ def print_action_result(result: dict[str, object]) -> None:
         already = sum(int(row.get("already", 0)) for row in rows)
         total = sum(int(row.get("total", 0)) for row in rows)
         print(f"{stopped} stopped ({already} already stopped / {total} total)")
+    elif command == "restart-failure":
+        restarted = sum(int(row.get("restarted", 0)) for row in rows)
+        unchanged = sum(int(row.get("already", 0)) for row in rows)
+        total = sum(int(row.get("total", 0)) for row in rows)
+        print(
+            f"{restarted} failure runners restarted ({unchanged} unchanged / {total} total)"
+        )
     elif command == "update":
         targets: dict[str, dict[str, list[int]]] = {}
         for row in rows:

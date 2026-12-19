@@ -316,6 +316,17 @@ class Tmux:
         self.call("set-option", "-w", "-t", pane_id, "@ci_path", str(path))
         self.call("respawn-pane", "-k", "-t", pane_id, "-c", str(path), command)
 
+    def restart(
+        self, name: str, instance: Instance, proxy: Sequence[str]
+    ) -> None:
+        """Replace one failed managed pane and start its runner again."""
+        state, pane = self.state(name, instance)
+        if state not in ("unknown", "error") and not (pane and pane["dead"]):
+            return
+        if pane and not pane["dead"]:
+            self.call("kill-window", "-t", pane["id"], check=False)
+        self.start(name, instance, proxy)
+
     def details(self, pane: Pane | None, state: RunnerState) -> RunnerDetails:
         """Capture task details and runner start time from tmux history."""
         details = parse_runner_output("")

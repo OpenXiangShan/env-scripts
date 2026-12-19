@@ -42,6 +42,7 @@ python3 manager.py status --verbose --json demo
 python3 manager.py status -vv --remote host-a --remote user@host-b
 python3 manager.py stop --timeout 3600 demo  # omit demo to stop all groups
 python3 manager.py stop --force demo
+python3 manager.py restart-failure demo     # omit demo to inspect all groups
 python3 manager.py update demo             # omit demo to update all groups
 ```
 
@@ -95,6 +96,8 @@ host:
 `status --remote HOST` 通过 SSH 查询指定主机，不同时查询本机；可重复指定多个 `--remote`，并传递组名及 verbosity。远端默认使用与本机相同的 `manager.py` 绝对路径，需要 SSH 非交互认证和相应 Python 环境；路径含空格时会正确转义。单个主机失败不会阻止其他主机查询，但最终返回非零退出码。`--json` 单主机返回对象，多主机返回成功主机的对象列表，错误写入 stderr。
 
 stop、update、remove 和需要重命名的 create 默认等待任务结束，再发送 Ctrl-C，并确认进程退出。`--timeout` 指定本次停止阶段的总等待秒数，不指定则无限等待；超时保留进度。`--force` 允许立即中断任务，10 秒宽限期后强制终止受管理进程。
+
+`restart-failure` 只重启 status 归类为 `FAILURE` 的 runner；`IDLE`、`RUNNING` 和 `STOPPED` runner 保持原状。
 
 忙闲判断结合本地进程和最近输出。`unknown` 表示无法确认，此时默认继续等待；本地判断不能完全消除刚结束任务又立即接到新任务的竞争。进程若在管理器之外运行，会拒绝继续修改对应目录。
 

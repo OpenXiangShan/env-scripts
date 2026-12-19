@@ -162,7 +162,7 @@ class Manager:
         snapshot = self.store.load()
         names = (
             sorted(snapshot)
-            if arguments.command in ("start", "stop", "update")
+            if arguments.command in ("start", "stop", "restart-failure", "update")
             and not arguments.name
             else [arguments.name]
         )
@@ -214,16 +214,25 @@ class Manager:
                         f"Group has unfinished {pending['kind']} operation (target={pending.get('target')}); retry that operation first"
                     )
                 if arguments.dry_run:
-                    Preview(self.store, self.packages, self.tmux).run(
-                        requested, group, groups, self.check_paths, self.registered
-                    )
+                    if arguments.command == "restart-failure":
+                        print(
+                            f"[DRY RUN] Inspect failed runners in group {name} and restart them"
+                        )
+                    else:
+                        Preview(self.store, self.packages, self.tmux).run(
+                            requested, group, groups, self.check_paths, self.registered
+                        )
                     continue
                 before_count = group["count"]
                 before_package = group.get("package")
                 if arguments.command in ("create", "remove", "update"):
                     self.reconcile(requested, name, group, groups)
+                elif arguments.command == "restart-failure":
+                    outcomes.append(self.restart_failure(name, group))
                 else:
                     outcomes.append(self.control(requested, name, group))
+                    continue
+                if arguments.command == "restart-failure":
                     continue
                 after_count = group["count"] if name in groups else 0
                 after_package = group.get("package") if name in groups else None
@@ -592,6 +601,23 @@ class Manager:
             "name": name,
             "stopped": len(instances) - already,
             "already": already,
+            "total": len(instances),
+        }
+
+    def restart_failure(self, name: str, group: Group) -> dict[str, Any]:
+        """Restart only runners currently reported as failure."""
+        instances = self.store.instances(name, group)
+        failed = 0
+        for instance in instances:
+            self.registered(name, instance, group)
+            state, pane = self.tmux.state(name, instance)
+            if self.tmux.failure(pane) or state in ("unknown", "error"):
+                failed += 1
+                self.tmux.restart(name, instance, group["proxy_command"])
+        return {
+            "name": name,
+            "restarted": failed,
+            "already": len(instances) - failed,
             "total": len(instances),
         }
 

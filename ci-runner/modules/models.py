@@ -3,7 +3,16 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 type Command = Literal[
-    "create", "start", "stop", "status", "info", "update", "remove", "import", "clean"
+    "create",
+    "start",
+    "stop",
+    "restart-failure",
+    "status",
+    "info",
+    "update",
+    "remove",
+    "import",
+    "clean",
 ]
 type RunnerState = Literal["stopped", "idle", "busy", "unknown", "error"]
 type Stage = Literal[
