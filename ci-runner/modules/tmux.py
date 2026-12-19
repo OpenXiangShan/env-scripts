@@ -318,7 +318,7 @@ class Tmux:
         managed = descendants(pane["pid"], table) if pane else set()
         if not self._prioritized_servers:
             for pid, process in table.items():
-                if re.search(
+                if process["command"].strip() == "tmux" or re.search(
                     r"(?:^|/)tmux(?:: server| server)(?: |$)", process["command"]
                 ):
                     self._adjust_oom_score(pid)
