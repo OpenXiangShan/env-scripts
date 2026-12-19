@@ -142,6 +142,8 @@ def parse_runner_output(output: str, now: datetime | None = None) -> RunnerDetai
 class Tmux:
     """Control runner processes through identified tmux windows."""
 
+    OOM_SCORE_ADJ = -200
+
     def __init__(self, root: Path, hostname: str) -> None:
         """Bind tmux resource names to a manager root and hostname."""
         self.root = root
@@ -236,6 +238,8 @@ class Tmux:
         if pane is None:
             pane = self.pane(name, instance["index"], path)
         if not pane or pane["dead"]:
+            table = table if table is not None else processes()
+            self.prioritize(table, pane)
             assert_no_unmanaged_process(path, table=table)
             return "stopped", pane
         table = table if table is not None else processes()
@@ -243,12 +247,15 @@ class Tmux:
         assert_no_unmanaged_process(path, family, table)
         process = table.get(pane["pid"])
         if process and process["command"].strip() == "sleep 2147483647":
+            self.prioritize(table, pane)
             return "stopped", pane
         if any(
             "Runner.Worker" in table[pid]["command"] for pid in family if pid in table
         ):
+            self.prioritize(table, pane)
             return "busy", pane
         output = self._capture(pane)
+        self.prioritize(table, pane)
         return parse_runner_output(output)["state"], pane
 
     def _capture(self, pane: Pane) -> str:
@@ -259,15 +266,52 @@ class Tmux:
             ).stdout
         return self._output_cache[pane["id"]]
 
+    def _adjust_oom_score(self, pid: int) -> None:
+        """Prefer keeping a managed process during memory pressure when allowed."""
+        path = Path(f"/proc/{pid}/oom_score_adj")
+        try:
+            current = int(path.read_text().strip())
+            if current <= self.OOM_SCORE_ADJ:
+                return
+            path.write_text(f"{self.OOM_SCORE_ADJ}\n")
+        except (OSError, ValueError):
+            # Unprivileged users may be unable to lower the score. This is best effort.
+            return
+
+    def prioritize(
+        self,
+        table: dict[int, Process] | None = None,
+        pane: Pane | None = None,
+    ) -> None:
+        """Lower OOM scores for tmux and a managed pane's process family."""
+        table = table if table is not None else processes()
+        managed = descendants(pane["pid"], table) if pane else set()
+        for pid, process in table.items():
+            if pid in managed or re.search(
+                r"(?:^|/)tmux(?:: server| server)(?: |$)", process["command"]
+            ):
+                self._adjust_oom_score(pid)
+
+    def _runner_command(self, proxy: Sequence[str]) -> str:
+        """Wrap runner startup so child processes inherit the preferred OOM score."""
+        command = shlex.join([*proxy, "./run.sh"])
+        script = (
+            f"if [ -w /proc/$$/oom_score_adj ]; then "
+            f"echo {self.OOM_SCORE_ADJ} > /proc/$$/oom_score_adj 2>/dev/null || true; "
+            f"fi; exec {command}"
+        )
+        return f"exec sh -c {shlex.quote(script)}"
+
     def start(self, name: str, instance: Instance, proxy: Sequence[str]) -> None:
         """Start a stopped runner without duplicating an active process."""
         path = Path(instance["path"])
         state, pane = self.state(name, instance)
         if state != "stopped":
             return
-        command = "exec " + shlex.join([*proxy, "./run.sh"])
+        command = self._runner_command(proxy)
         if pane:
             self.call("respawn-pane", "-k", "-t", pane["id"], "-c", str(path), command)
+            self.prioritize()
             return
         session = self.session(name)
         target = f"={session}"
@@ -315,6 +359,7 @@ class Tmux:
         )
         self.call("set-option", "-w", "-t", pane_id, "@ci_path", str(path))
         self.call("respawn-pane", "-k", "-t", pane_id, "-c", str(path), command)
+        self.prioritize()
 
     def restart(
         self, name: str, instance: Instance, proxy: Sequence[str]

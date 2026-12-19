@@ -99,6 +99,8 @@ stop、update、remove 和需要重命名的 create 默认等待任务结束，�
 
 `restart-failure` 只重启 status 归类为 `FAILURE` 的 runner；`IDLE`、`RUNNING` 和 `STOPPED` runner 保持原状。
 
+runner 启动 shell 会尽力设置较低的 Linux `oom_score_adj`，tmux server、runner 及其已存在的子进程也会在探测时调整；系统不允许普通用户降低该值时会继续正常运行，不影响生命周期操作。
+
 忙闲判断结合本地进程和最近输出。`unknown` 表示无法确认，此时默认继续等待；本地判断不能完全消除刚结束任务又立即接到新任务的竞争。进程若在管理器之外运行，会拒绝继续修改对应目录。
 
 进程检查只针对当前用户，其他用户运行的 runner 不会阻止本用户管理实例。
