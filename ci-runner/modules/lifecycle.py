@@ -30,7 +30,7 @@ from .models import (
 from .packages import Packages
 from .preview import Preview
 from .storage import Store
-from .tmux import Tmux, assert_no_unmanaged_process, processes
+from .tmux import Tmux, assert_no_unmanaged_process, processes, runner_directories
 
 
 class Manager:
@@ -732,6 +732,7 @@ class Manager:
         self.tmux.begin_observation()
         panes = self.tmux.panes() if groups else {}
         process_table = processes() if groups else {}
+        process_directories = runner_directories(process_table) if groups else {}
         result: Status = {"hostname": self.store.hostname, "groups": []}
         for name, group in sorted(groups.items()):
             if selected and name != selected:
@@ -772,7 +773,11 @@ class Manager:
                         name, instance["index"], Path(instance["path"]), panes
                     )
                     row["state"], pane = self.tmux.state(
-                        name, instance, pane=pane, table=process_table
+                        name,
+                        instance,
+                        pane=pane,
+                        table=process_table,
+                        directories=process_directories,
                     )
                     if pane:
                         row["tmux"] = f"{pane['session']} {pane['id']}"

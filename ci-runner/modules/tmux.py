@@ -51,18 +51,13 @@ def descendants(pid: int, table: dict[int, Process]) -> set[int]:
         found = expanded
 
 
-def assert_no_unmanaged_process(
-    path: Path,
-    allowed: Collection[int] = (),
-    table: dict[int, Process] | None = None,
-) -> None:
-    """Reject runner processes using a directory outside managed ancestry."""
-    path = Path(path).resolve()
-    table = table if table is not None else processes()
-    for pid, value in table.items():
-        if pid in allowed or not re.search(
+def runner_directories(table: dict[int, Process]) -> dict[Path, set[int]]:
+    """Index runner process cwd paths by each directory that contains them."""
+    result: dict[Path, set[int]] = {}
+    for pid, process in table.items():
+        if not re.search(
             r"Runner\.(Listener|Worker)|(?:^|[/ ])(?:run|runsvc|run-helper)\.sh(?: |$)",
-            value["command"],
+            process["command"],
         ):
             continue
         try:
@@ -73,7 +68,25 @@ def assert_no_unmanaged_process(
             raise ManagerError(
                 f"Cannot verify runner process {pid}; stop it before proceeding"
             ) from error
-        if directory == path or directory.is_relative_to(path):
+        except OSError:
+            continue
+        for ancestor in (directory, *directory.parents):
+            result.setdefault(ancestor, set()).add(pid)
+    return result
+
+
+def assert_no_unmanaged_process(
+    path: Path,
+    allowed: Collection[int] = (),
+    table: dict[int, Process] | None = None,
+    directories: dict[Path, set[int]] | None = None,
+) -> None:
+    """Reject runner processes using a directory outside managed ancestry."""
+    path = Path(path).resolve()
+    table = table if table is not None else processes()
+    directories = directories if directories is not None else runner_directories(table)
+    for pid in directories.get(path, set()) - set(allowed):
+        if pid in table:
             raise ManagerError(
                 f"Unmanaged runner process {pid} is using {path}; stop it first"
             )
@@ -180,7 +193,7 @@ class Tmux:
             "list-panes",
             "-a",
             "-F",
-            "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{@ci_key}\t#{@ci_index}\t#{@ci_path}",
+            "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{@ci_key}\t#{@ci_index}\t#{@ci_path}\t#{pane_dead_status}\t#{pane_dead_signal}",
             check=False,
         )
         if result.returncode:
@@ -190,9 +203,19 @@ class Tmux:
         matches: dict[tuple[str, int], Pane] = {}
         for line in result.stdout.splitlines():
             fields = line.split("\t")
-            if len(fields) != 7:
+            if len(fields) != 9:
                 continue
-            session, pane, pid, dead, key, runner_index, directory = fields
+            (
+                session,
+                pane,
+                pid,
+                dead,
+                key,
+                runner_index,
+                directory,
+                dead_status,
+                dead_signal,
+            ) = fields
             if not key:
                 continue
             try:
@@ -203,6 +226,8 @@ class Tmux:
                     "dead": dead == "1",
                     "session": session,
                     "path": directory,
+                    "dead_status": dead_status,
+                    "dead_signal": dead_signal,
                 }
             except ValueError:
                 continue
@@ -236,6 +261,7 @@ class Tmux:
         instance: Instance,
         pane: Pane | None = None,
         table: dict[int, Process] | None = None,
+        directories: dict[Path, set[int]] | None = None,
     ) -> tuple[RunnerState, Pane | None]:
         """Observe runner activity from pane state, processes and output."""
         path = Path(instance["path"])
@@ -244,11 +270,11 @@ class Tmux:
         if not pane or pane["dead"]:
             table = table if table is not None else processes()
             self.prioritize(table, pane)
-            assert_no_unmanaged_process(path, table=table)
+            assert_no_unmanaged_process(path, table=table, directories=directories)
             return "stopped", pane
         table = table if table is not None else processes()
         family = descendants(pane["pid"], table)
-        assert_no_unmanaged_process(path, family, table)
+        assert_no_unmanaged_process(path, family, table, directories)
         process = table.get(pane["pid"])
         if process and process["command"].strip() == "sleep 2147483647":
             self.prioritize(table, pane)
@@ -403,14 +429,8 @@ class Tmux:
         """Describe an abnormal tmux process exit without changing lifecycle state."""
         if pane is None or not pane["dead"]:
             return None
-        result = self.call(
-            "display-message",
-            "-p",
-            "-t",
-            pane["id"],
-            "#{pane_dead_status}\t#{pane_dead_signal}",
-        ).stdout.rstrip("\r\n")
-        status, _, signal = result.partition("\t")
+        status = pane["dead_status"]
+        signal = pane["dead_signal"]
         if signal:
             return f"Runner terminated by signal {signal}"
         if status and status != "0":
