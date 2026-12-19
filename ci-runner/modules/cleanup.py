@@ -37,10 +37,19 @@ class Cleaner:
         changed: list[Store] = []
         used: set[str] = set()
         protected: set[Path] = set()
-        for path in sorted((self.root / "state").glob("*.json")):
+        state_root = self.root / "state"
+        hostnames: set[str] = set()
+        for path in sorted(state_root.glob("*.json")):
+            if path.name.endswith(".bak.tar.gz"):
+                continue
             if path.is_symlink() or not path.is_file():
                 raise ManagerError(f"Cannot inspect state file safely: {path}")
-            store = Store(self.root, path.stem)
+            hostnames.add(path.stem)
+        for path in sorted(state_root.iterdir() if state_root.exists() else []):
+            if path.is_dir() and not path.is_symlink() and (path / "info.json").exists():
+                hostnames.add(path.name)
+        for hostname in sorted(hostnames):
+            store = Store(self.root, hostname)
             local_references = references(store.load())
             used.update(local_references)
             for checksum in local_references:

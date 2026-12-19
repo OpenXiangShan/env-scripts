@@ -147,28 +147,37 @@ class Manager:
         if arguments.command == "clean":
             Cleaner(self.root).run(arguments.dry_run)
             return None
-        context = (
-            nullcontext(self.store.load()) if arguments.dry_run else self.store.locked()
-        )
-        with context as groups:
-            if arguments.command == "import":
-                imported = self.import_group(arguments, groups)
-                return {
-                    "command": arguments.command,
-                    "outcomes": [{"imported": imported}],
-                }
-            names = (
-                sorted(groups)
-                if arguments.command in ("start", "stop", "update")
-                and not arguments.name
-                else [arguments.name]
+        if arguments.command == "import":
+            context = (
+                nullcontext(self.store.load())
+                if arguments.dry_run
+                else self.store.locked(arguments.name)
             )
-            if not names:
-                if arguments.dry_run:
-                    print("[DRY RUN] No runner groups found; no changes")
-                return None
-            outcomes: list[dict[str, Any]] = []
-            for name in names:
+            with context as groups:
+                imported = self.import_group(arguments, groups)
+            return {
+                "command": arguments.command,
+                "outcomes": [{"imported": imported}],
+            }
+        snapshot = self.store.load()
+        names = (
+            sorted(snapshot)
+            if arguments.command in ("start", "stop", "update")
+            and not arguments.name
+            else [arguments.name]
+        )
+        if not names:
+            if arguments.dry_run:
+                print("[DRY RUN] No runner groups found; no changes")
+            return None
+        outcomes: list[dict[str, Any]] = []
+        for name in names:
+            context = (
+                nullcontext(self.store.load())
+                if arguments.dry_run
+                else self.store.locked(name)
+            )
+            with context as groups:
                 requested = replace(arguments, name=name)
                 group = groups.get(name)
                 if arguments.command == "create":
@@ -694,8 +703,8 @@ class Manager:
         if selected and selected not in groups:
             raise ManagerError(f"Unknown runner group: {selected}")
         self.tmux.begin_observation()
-        panes = self.tmux.panes()
-        process_table = processes()
+        panes = self.tmux.panes() if groups else {}
+        process_table = processes() if groups else {}
         result: Status = {"hostname": self.store.hostname, "groups": []}
         for name, group in sorted(groups.items()):
             if selected and name != selected:
@@ -777,7 +786,7 @@ class Manager:
         groups = self.store.load()
         if selected and selected not in groups:
             raise ManagerError(f"Unknown runner group: {selected}")
-        panes = self.tmux.panes()
+        panes = self.tmux.panes() if groups else {}
         result: Status = {"hostname": self.store.hostname, "groups": []}
         for name, group in sorted(groups.items()):
             if selected and name != selected:

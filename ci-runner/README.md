@@ -47,18 +47,18 @@ python3 manager.py update demo             # omit demo to update all groups
 
 每组使用一个独立 session，每个 runner 一个 window。`start` 和 `stop` 省略组名时操作本机所有组，并跳过已经处于目标状态的 runner；`update` 省略组名时更新本机所有组，并跳过已经使用目标安装包的组。info 展示实际 session/pane，可使用 `tmux attach -t <session>` 查看。管理器通过元数据和进程识别实例，不依赖 window 编号、标题或 pane 排列。runner 退出后保留 window 供诊断，stop 会清理已停止的受管理 window。重复 start 不创建重复进程，重复 stop 成功返回。
 
-普通 `status` 只显示主机组数及各组已启动数量（idle + running），不列出实例：
+普通 `status` 只显示主机组数及各组 started、stopped、failure 汇总，不列出实例：
 
 ```text
 host: 1 groups
-  demo: 2 started / 4 total
+  demo: 2 started, 1 stopped, 1 failure / 4 total
 ```
 
 `status -v`（或 `--verbose`）显示状态分布和各 runner 的单行任务摘要：
 
 ```text
 host: 1 groups
-  demo: 1 stopped, 1 idle, 1 running, 1 failure / 4 total
+  demo: 2 started (1 idle, 1 running), 1 stopped, 1 failure / 4 total
     demo-host-0: RUNNING 00:03:15 @ build
     demo-host-1: IDLE Success @ test
     demo-host-2: STOPPED
@@ -69,7 +69,7 @@ host: 1 groups
 
 ```text
 host: 1 groups
-  demo: 1 stopped, 1 idle, 1 running, 1 failure / 4 total
+  demo: 2 started (1 idle, 1 running), 1 stopped, 1 failure / 4 total
     demo-host-0: RUNNING
       Task: build
       Elapsed: 00:03:15
@@ -183,7 +183,7 @@ python3 manager.py import --dry-run --config xs.json#builder
 
 ### 持久化与失败恢复
 
-入口目录的 `state/<短hostname>.json` 按组名保存配置，保证同一状态目录内 `(hostname, name)` 唯一。修改命令通过主机锁串行执行；JSON 原子写入，目录通过所有权标记校验。status 可在修改期间读取操作进度。
+入口目录的 `state/<短hostname>/info.json` 保存主机包索引，`state/<短hostname>/groups/<组名>.json` 保存组配置和操作进度，保证同一状态目录内 `(hostname, name)` 唯一。每组有独立锁，因此一组 update 等待 stop 时，另一组仍可 start/stop；包索引通过单独锁原子更新。旧版 `state/<短hostname>.json` 会在首次读取时先备份为 `.bak.tar.gz`，再自动拆分迁移。JSON 原子写入，目录通过所有权标记校验。status 可在修改期间读取操作进度。
 
 状态格式为 schema 4，兼容读取 schema 1、2、3，并在下次保存时自动转换。顶层 `packages` 以 SHA-256 为键，集中保存 `platform`、`version`、`root` 和来源 `source`。每组使用一个 `package` SHA 引用，更新按整组进行；未被引用的元数据由 `clean` 清理。旧状态中无法通过未完成操作解释的混合安装包会报错，需先用旧版管理器统一更新该组。
 

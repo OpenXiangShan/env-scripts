@@ -6,8 +6,9 @@ import json
 import os
 import re
 import socket
+import tarfile
 from pathlib import Path
-from typing import cast
+from typing import Sequence, cast
 
 from .common import ManagerError, atomic_json, read_json, runner_name
 from .models import (
@@ -28,8 +29,18 @@ class Store:
         """Locate the state file for the local short hostname."""
         self.root = root.resolve()
         self.hostname = hostname or socket.gethostname().split(".")[0]
-        self.path = self.root / "state" / f"{self.hostname}.json"
-        self.data: HostState = {
+        self.state_root = self.root / "state"
+        self.legacy_path = self.state_root / f"{self.hostname}.json"
+        self.host_dir = self.state_root / self.hostname
+        self.path = self.host_dir / "info.json"
+        self.groups_path = self.host_dir / "groups"
+        self.host_lock_path = self.state_root / f"{self.hostname}.lock"
+        self.data: HostState = self._empty_data()
+        self._active_groups: set[str] | None = None
+
+    def _empty_data(self) -> HostState:
+        """Create an empty host state in the current schema."""
+        return {
             "schema_version": 4,
             "hostname": self.hostname,
             "packages": {},
@@ -38,55 +49,114 @@ class Store:
 
     def load(self) -> Groups:
         """Load group configurations after checking the host state schema."""
+        if not self.path.exists() and self.legacy_path.exists():
+            self._migrate_legacy()
         if not self.path.exists():
-            self.data = {
-                "schema_version": 4,
-                "hostname": self.hostname,
-                "packages": {},
-                "groups": {},
-            }
-        else:
-            self.data = read_json(self.path)
-            if not isinstance(self.data, dict) or self.data.get(
-                "schema_version"
-            ) not in (1, 2, 3, 4):
-                raise ManagerError(f"Unsupported state schema: {self.path}")
-            if self.data.get("hostname") != self.hostname or not isinstance(
-                self.data.get("groups"), dict
-            ):
-                raise ManagerError(f"Invalid host state: {self.path}")
-            self.data.setdefault("packages", {})
-            if not isinstance(self.data["packages"], dict):
-                raise ManagerError(f"Invalid package registry: {self.path}")
-            for checksum, info in self.data["packages"].items():
-                self.validate_package(checksum, info)
-            for name, group in self.data["groups"].items():
-                if (
-                    not isinstance(group, dict)
-                    or type(group.get("count")) is not int
-                    or group["count"] < 0
-                    or (
-                        self.data["schema_version"] == 4
-                        and ("package" not in group or "instances" in group)
-                    )
-                ):
-                    raise ManagerError(f"Invalid group {name} in {self.path}")
-                group["package"] = self.normalize_package(group.get("package"))
-                operation = group.get("pending")
-                if operation:
-                    operation["package"] = self.normalize_package(
-                        operation.get("package")
-                    )
-                    for item in operation.get("items", []):
-                        reference = self.normalize_package(
-                            item.get("package"), Path(item["path"])
-                        )
-                        if reference:
-                            item["package"] = reference
-                if self.data["schema_version"] < 4:
-                    self.migrate_group(name, group)
-            self.data["schema_version"] = 4
+            self.data = self._empty_data()
+            return self.data["groups"]
+        info = read_json(self.path)
+        if (
+            not isinstance(info, dict)
+            or info.get("schema_version") not in (1, 2, 3, 4)
+            or info.get("hostname") != self.hostname
+        ):
+            raise ManagerError(f"Unsupported state schema: {self.path}")
+        packages = info.get("packages", {})
+        if not isinstance(packages, dict):
+            raise ManagerError(f"Invalid package registry: {self.path}")
+        self.data = {
+            "schema_version": info["schema_version"],
+            "hostname": self.hostname,
+            "packages": packages,
+            "groups": {},
+        }
+        for checksum, package in packages.items():
+            self.validate_package(checksum, package)
+        if self.groups_path.exists():
+            if self.groups_path.is_symlink() or not self.groups_path.is_dir():
+                raise ManagerError(f"Invalid group directory: {self.groups_path}")
+            for path in sorted(self.groups_path.glob("*.json")):
+                if path.is_symlink() or not path.is_file():
+                    raise ManagerError(f"Cannot inspect group state safely: {path}")
+                name = path.stem
+                group = read_json(path)
+                if not isinstance(group, dict):
+                    raise ManagerError(f"Invalid group {name} in {path}")
+                self.data["groups"][name] = group
+        self._normalize_groups(info["schema_version"])
         return self.data["groups"]
+
+    def _normalize_groups(self, schema_version: int) -> None:
+        """Validate and migrate loaded group records in memory."""
+        for name, group in self.data["groups"].items():
+            if (
+                not isinstance(group, dict)
+                or type(group.get("count")) is not int
+                or group["count"] < 0
+                or (
+                    schema_version == 4
+                    and ("package" not in group or "instances" in group)
+                )
+            ):
+                raise ManagerError(f"Invalid group {name} in {self.path}")
+            group["package"] = self.normalize_package(group.get("package"))
+            operation = group.get("pending")
+            if operation:
+                operation["package"] = self.normalize_package(
+                    operation.get("package")
+                )
+                for item in operation.get("items", []):
+                    reference = self.normalize_package(
+                        item.get("package"), Path(item["path"])
+                    )
+                    if reference:
+                        item["package"] = reference
+            if schema_version < 4:
+                self.migrate_group(name, group)
+        self.data["schema_version"] = 4
+
+    def _migrate_legacy(self) -> None:
+        """Back up and split a legacy host JSON file into the new layout."""
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        with open(
+            self.host_lock_path,
+            "a",
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        ) as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ManagerError(
+                    f"Another manager is migrating host {self.hostname}"
+                ) from error
+            try:
+                if self.path.exists() or not self.legacy_path.exists():
+                    return
+                backup = self.legacy_path.with_name(
+                    f"{self.legacy_path.name}.bak.tar.gz"
+                )
+                if not backup.exists():
+                    with tarfile.open(backup, "w:gz") as archive:
+                        archive.add(self.legacy_path, arcname=self.legacy_path.name)
+                legacy = read_json(self.legacy_path)
+                if not isinstance(legacy, dict):
+                    raise ManagerError(f"Invalid host state: {self.legacy_path}")
+                self.data = cast(HostState, legacy)
+                if self.data.get("hostname") != self.hostname or not isinstance(
+                    self.data.get("groups"), dict
+                ):
+                    raise ManagerError(f"Invalid host state: {self.legacy_path}")
+                self.data.setdefault("packages", {})
+                if not isinstance(self.data["packages"], dict):
+                    raise ManagerError(f"Invalid package registry: {self.legacy_path}")
+                for checksum, package in self.data["packages"].items():
+                    self.validate_package(checksum, package)
+                self._normalize_groups(int(self.data.get("schema_version", 1)))
+                self._active_groups = set(self.data["groups"])
+                self._write_layout()
+                self.legacy_path.unlink()
+            finally:
+                fcntl.flock(stream, fcntl.LOCK_UN)
 
     def validate_package(self, checksum: str, info: PackageInfo) -> None:
         """Reject malformed package registry entries before using references."""
@@ -345,14 +415,74 @@ class Store:
 
     def save(self) -> None:
         """Atomically save shared group configuration and operation progress."""
-        atomic_json(self.path, {**self.data, "schema_version": 4})
+        self.host_dir.mkdir(parents=True, exist_ok=True)
+        self.groups_path.mkdir(parents=True, exist_ok=True)
+        info_lock = self.path.with_suffix(".lock")
+        with open(
+            info_lock,
+            "a",
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        ) as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ManagerError(
+                    f"Another manager is saving host {self.hostname}"
+                ) from error
+            try:
+                packages = dict(self.data["packages"])
+                if self._active_groups is not None and self.path.exists():
+                    existing = read_json(self.path)
+                    if isinstance(existing, dict) and isinstance(
+                        existing.get("packages"), dict
+                    ):
+                        merged = existing["packages"]
+                        merged.update(packages)
+                        packages = merged
+                atomic_json(
+                    self.path,
+                    {
+                        "schema_version": 4,
+                        "hostname": self.hostname,
+                        "packages": packages,
+                    },
+                )
+            finally:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+        names = (
+            set(self.data["groups"])
+            if self._active_groups is None
+            else set(self._active_groups)
+        )
+        for name in names:
+            path = self.group_path(name)
+            group = self.data["groups"].get(name)
+            if group is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_json(path, group)
+
+    def _write_layout(self) -> None:
+        """Write all migrated groups without merging with another state."""
+        self._active_groups = set(self.data["groups"])
+        self.save()
+
+    def group_path(self, name: str) -> Path:
+        """Return a safe state path for one runner group."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+            raise ManagerError(f"Invalid runner group name in state: {name}")
+        return self.groups_path / f"{name}.json"
+
+    def group_lock_path(self, name: str) -> Path:
+        """Return a safe lock path for one runner group."""
+        return self.group_path(name).with_suffix(".lock")
 
     @contextmanager
     def cache_locked(self, exclusive: bool = False) -> Iterator[None]:
         """Coordinate cache mutations with exclusive cleanup across all hosts."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_root.mkdir(parents=True, exist_ok=True)
         with open(
-            self.path.parent / ".packages.lock",
+            self.state_root / ".packages.lock",
             "a",
             opener=lambda path, flags: os.open(path, flags, 0o600),
         ) as stream:
@@ -369,20 +499,41 @@ class Store:
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
     @contextmanager
-    def locked(self) -> Iterator[Groups]:
-        """Load state while holding an exclusive host mutation lock."""
-        with self.cache_locked(), open(
-            self.path.with_suffix(".lock"),
-            "a",
-            opener=lambda path, flags: os.open(path, flags, 0o600),
-        ) as stream:
+    def locked(
+        self, groups: str | Sequence[str] | None = None
+    ) -> Iterator[Groups]:
+        """Load state under a host lock or one or more independent group locks."""
+        if groups is None:
+            lock_paths = [self.host_lock_path]
+            message = f"Another manager is modifying host {self.hostname}"
+            active: set[str] | None = None
+        else:
+            selected = [groups] if isinstance(groups, str) else list(groups)
+            lock_paths = [self.group_lock_path(name) for name in selected]
+            message = "Another manager is modifying one of the selected runner groups"
+            active = set(selected)
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        self.host_dir.mkdir(parents=True, exist_ok=True)
+        self.groups_path.mkdir(parents=True, exist_ok=True)
+        with self.cache_locked():
+            streams = []
             try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise ManagerError(
-                    f"Another manager is modifying host {self.hostname}"
-                ) from error
-            try:
-                yield self.load()
+                for path in lock_paths:
+                    stream = open(
+                        path,
+                        "a",
+                        opener=lambda filename, flags: os.open(filename, flags, 0o600),
+                    )
+                    streams.append(stream)
+                    try:
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as error:
+                        raise ManagerError(message) from error
+                loaded = self.load()
+                self._active_groups = active
+                yield loaded
             finally:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+                self._active_groups = None
+                for stream in reversed(streams):
+                    fcntl.flock(stream, fcntl.LOCK_UN)
+                    stream.close()
