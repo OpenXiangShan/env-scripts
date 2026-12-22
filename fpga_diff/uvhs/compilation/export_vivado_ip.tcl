@@ -42,11 +42,13 @@ if {$core_dir ne ""} {
     set core_dir [file normalize $core_dir]
 }
 set tcl_dir [file join $origin_dir src tcl common]
+set gbus_tcl_dir [file join $origin_dir uvhs ip gbus]
 set export_project_dir [file join $out_dir vivado_ip_export]
 set export_project [file join $export_project_dir vivado_ip_export.xpr]
 
 set ::vivado_version [version -short]
 set ::core_dir $core_dir
+set ::env(DIFFTEST_HOSTIF) $hostif
 
 if {$force && [file exists $export_project_dir]} {
     file delete -force $export_project_dir
@@ -329,6 +331,9 @@ if {$hostif eq "XDMA"} {
     lappend exports [list bd xdma_ep [file join $tcl_dir xdma_ep.tcl] \
         [file join $out_dir rtl device pcie xdma_ep.dcp]]
 } else {
+    lappend exports [list xci gbus_clk_wiz \
+        [file join $gbus_tcl_dir gbus_clk_wiz.tcl] \
+        [file join $out_dir rtl soc gbus_clk_wiz.dcp]]
     puts "INFO: skip xdma_ep export for DiffTest host interface $hostif"
 }
 
