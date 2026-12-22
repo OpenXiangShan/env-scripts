@@ -35,7 +35,9 @@ if {$fpga_diff_async_llc eq "1" &&
     error "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA"
 }
 
-set_parallel_option -max_threads 4 -max_processes 8 -label fpga
+set fpga_diff_pnr_threads [uvhs::env_or_default UVHS_PNR_MAX_THREADS 4]
+set fpga_diff_pnr_procs [uvhs::env_or_default UVHS_PNR_MAX_PROCESSES 8]
+set_parallel_option -max_threads $fpga_diff_pnr_threads -max_processes $fpga_diff_pnr_procs -label fpga
 
 set_option time.auto_clock_config true
 set_option time.group_io_logic false
@@ -249,17 +251,36 @@ bind_system
 save_runtime_data
 
 set_option compile.resourceUsageLimit 100
-set_option compile.strategyNum 1
-set_option compile.strategy0 uv_placer_balance_slrs
+
+# High-effort VU19P PnR strategy for 50 MHz async-LLC KMH core closure:
+# - omit -carry_remap in opt_design so CARRY8 chains in vector ALUs stay intact
+# - SSI_BalanceSLRs placement + 5-iteration post-place phys_opt (incl. SLR opt)
+# - AlternateCLBRouting -tns_cleanup + post-route Explore
+create_strategy -name xs_xsv_balance_5iter -base uv_placer_balance_slrs -force \
+    -opt_strategy " -retarget -propconst -sweep -bufg_opt -shift_register_opt -muxf_remap -merge_equivalent_drivers -hier_fanout_limit 512" \
+    -place_strategy " -directive SSI_BalanceSLRs -timing_summary" \
+    -post_place_phys_strategy Iteration \
+    -post_place_phys_iteration " -directive AggressiveExplore; -slr_crossing_opt; -directive AggressiveFanoutOpt; -directive AlternateReplication; -directive Explore" \
+    -route_strategy " -directive AlternateCLBRouting -tns_cleanup -timing_summary" \
+    -post_route_phys_strategy " -directive Explore"
+
+set_strategy -strategy {uv_placer_balance_slrs}
+if {$fpga_diff_async_llc eq "1"} {
+    set_strategy -strategy {xs_xsv_balance_5iter} -fpga {b0.f2}
+    puts "INFO: assigned b0.f2 PnR strategy: xs_xsv_balance_5iter"
+}
+
 set_option compile.stage.preOpt \
     [uvhs::path vivado_pre_opt.tcl]
+set_option compile.stage.postBitstream \
+    [uvhs::path vivado_post_route.tcl]
 
 compile_fpga -parallel_option fpga -genScriptOnly -explore
 set shell_helper [uvhs::path shell_compat.sh]
 if {![file isfile $shell_helper]} {
     error "UVHS shell compatibility helper not found: $shell_helper"
 }
-exec bash $shell_helper patch-pnr hw.dat/Compile/PnR
+exec env LC_ALL=C LANG=C bash $shell_helper patch-pnr hw.dat/Compile/PnR 2>@1
 compile_fpga -parallel_option fpga -runOnly -explore
 
 report_path -max_path 100
