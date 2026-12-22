@@ -81,17 +81,48 @@ foreach {label patterns} {
 }
 puts "INFO: XDMA CDC total ASYNC_REG count=[llength $fpga_diff_xdma_cdc_cells]"
 
+proc fpga_diff_bufgce_variants {gate_names} {
+    set variants {}
+    foreach gate_name $gate_names {
+        lappend variants "${gate_name}_UVin_bufgce_1" "${gate_name}/bufgce_1"
+    }
+    return $variants
+}
+
+proc fpga_diff_bufgce_pin_filter {scope_prefix gate_variants pin_name} {
+    set clauses {}
+    foreach gate $gate_variants {
+        lappend clauses "NAME =~ ${scope_prefix}${gate}/${pin_name}"
+    }
+    return [join $clauses " || "]
+}
+
+set fpga_diff_soc_gate_variants [fpga_diff_bufgce_variants {SOC_CLK_CTRL}]
+set fpga_diff_rtc_gate_variants [fpga_diff_bufgce_variants {RTC_CLK_CTRL}]
+set fpga_diff_delayer_gate_variants \
+    [fpga_diff_bufgce_variants {delayerClock_delayerClockGate delayerClockGate}]
+
 # UVHS emits replicated clock cones as primary clocks in each FPGA constraint
 # file. Rebuild their source relationship after Vivado links the partition so
 # CDC signoff still recognizes the original master clock.
-foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
-    SOC_GATED_CLK CPU_CLK_IN SOC_CLK_CTRL_UVin_bufgce_1
-    RTC_GATED_CLK TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
-} {
-    set fpga_diff_gate_input [get_pins -hierarchical -quiet -filter \
-        "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/I"]
-    set fpga_diff_gate_output [get_pins -hierarchical -quiet -filter \
-        "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/O"]
+foreach {fpga_diff_clock fpga_diff_master fpga_diff_gates} [list \
+    SOC_GATED_CLK     CPU_CLK_IN $fpga_diff_soc_gate_variants \
+    DELAYER_GATED_CLK CPU_CLK_IN $fpga_diff_delayer_gate_variants \
+    RTC_GATED_CLK     TMCLK      $fpga_diff_rtc_gate_variants \
+] {
+    set fpga_diff_gate_input {}
+    set fpga_diff_gate_output {}
+    foreach fpga_diff_gate $fpga_diff_gates {
+        set cand_in [get_pins -hierarchical -quiet -filter \
+            "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/I"]
+        set cand_out [get_pins -hierarchical -quiet -filter \
+            "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/O"]
+        if {[llength $cand_in] || [llength $cand_out]} {
+            set fpga_diff_gate_input $cand_in
+            set fpga_diff_gate_output $cand_out
+            break
+        }
+    }
     if {![llength $fpga_diff_gate_input] && ![llength $fpga_diff_gate_output]} {
         continue
     }
@@ -104,6 +135,30 @@ foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
     create_generated_clock -add -name $fpga_diff_clock \
         -master_clock $fpga_diff_master_clock -source $fpga_diff_gate_input \
         -divide_by 1 $fpga_diff_gate_output
+}
+
+# Match clock tree insertion delay between sibling CPU-domain BUFGCE gates
+# (SOC_GATED_CLK and DELAYER_GATED_CLK) whenever delayerClockGate is present on
+# this FPGA, reducing inter-tree hold skew while keeping CPU_CLK_IN outside the
+# group.
+set fpga_diff_delayer_gate_pin [get_pins -hierarchical -quiet -filter \
+    [fpga_diff_bufgce_pin_filter "*/endpoint/" $fpga_diff_delayer_gate_variants O]]
+set fpga_diff_any_delayer_gate [get_cells -hierarchical -quiet -filter {
+    NAME =~ */endpoint/*delayerClockGate*
+}]
+if {[llength $fpga_diff_any_delayer_gate] > 0 && ![llength $fpga_diff_delayer_gate_pin]} {
+    error "found delayer clock gate cell(s) ($fpga_diff_any_delayer_gate) without matching BUFGCE output pin"
+}
+if {[llength $fpga_diff_delayer_gate_pin] > 0} {
+    set fpga_diff_soc_gate_pin [get_pins -hierarchical -quiet -filter \
+        [fpga_diff_bufgce_pin_filter "*/core_def/" $fpga_diff_soc_gate_variants O]]
+    set fpga_diff_cpu_gate_outputs [concat $fpga_diff_soc_gate_pin $fpga_diff_delayer_gate_pin]
+    set fpga_diff_cpu_gate_nets [get_nets -quiet -of_objects $fpga_diff_cpu_gate_outputs]
+    if {[llength $fpga_diff_cpu_gate_nets] != 2} {
+        error "expected 2 parallel CPU BUFGCE nets for CLOCK_DELAY_GROUP, got [llength $fpga_diff_cpu_gate_nets]: $fpga_diff_cpu_gate_nets"
+    }
+    set_property CLOCK_DELAY_GROUP XS_GATE_MATCH $fpga_diff_cpu_gate_nets
+    puts "INFO: set CLOCK_DELAY_GROUP XS_GATE_MATCH on sibling CPU BUFGCE nets: $fpga_diff_cpu_gate_nets"
 }
 
 set fpga_diff_hostif XDMA

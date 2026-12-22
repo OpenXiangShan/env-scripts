@@ -79,23 +79,55 @@ if {[llength $ddr_ui_clock_pin] != 1} {
 }
 create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
 
-foreach {clock_name master_name cell_name} {
-    SOC_GATED_CLK CPU_CLK_IN core_def/SOC_CLK_CTRL_UVin_bufgce_1
-    RTC_GATED_CLK TMCLK      core_def/RTC_CLK_CTRL_UVin_bufgce_1
-} {
-    set master_clock [get_clocks -quiet $master_name]
-    set input_pin [get_pins -quiet ${cell_name}/I]
-    set output_pin [get_pins -quiet ${cell_name}/O]
+proc fpga_diff_bufgce_candidates {prefix gate_names} {
+    set cells {}
+    foreach gate_name $gate_names {
+        lappend cells \
+            "${prefix}${gate_name}_UVin_bufgce_1" \
+            "${prefix}${gate_name}/bufgce_1"
+    }
+    return $cells
+}
+
+foreach {clock_name master_name cell_candidates} [list \
+    SOC_GATED_CLK     CPU_CLK_IN [fpga_diff_bufgce_candidates core_def/ {SOC_CLK_CTRL}] \
+    RTC_GATED_CLK     TMCLK      [fpga_diff_bufgce_candidates core_def/ {RTC_CLK_CTRL}] \
+    DELAYER_GATED_CLK CPU_CLK_IN [fpga_diff_bufgce_candidates \
+        core_def/U_CPU_TOP/u_XSTop/endpoint/ \
+        {delayerClock_delayerClockGate delayerClockGate}] \
+] {
+    set matched_cell ""
+    set input_pin {}
+    set output_pin {}
+    foreach cell_name $cell_candidates {
+        set cand_in [get_pins -quiet ${cell_name}/I]
+        set cand_out [get_pins -quiet ${cell_name}/O]
+        if {[llength $cand_in] || [llength $cand_out]} {
+            set matched_cell $cell_name
+            set input_pin $cand_in
+            set output_pin $cand_out
+            break
+        }
+    }
     if {![llength $input_pin] && ![llength $output_pin]} {
-        puts "INFO: skip optimized-away generated clock $clock_name"
+        if {$clock_name eq "DELAYER_GATED_CLK"} {
+            set any_delayer_gate [get_cells -quiet \
+                core_def/U_CPU_TOP/u_XSTop/endpoint/*delayerClockGate*]
+            if {[llength $any_delayer_gate] > 0} {
+                error "found delayer clock gate cell(s) ($any_delayer_gate) but failed to create DELAYER_GATED_CLK"
+            }
+        }
+        puts "INFO: skip absent/optimized-away generated clock $clock_name"
         continue
     }
+    set master_clock [get_clocks -quiet $master_name]
     if {[llength $master_clock] != 1 || [llength $input_pin] != 1 ||
         [llength $output_pin] != 1} {
-        error "required generated clock path not found for $clock_name"
+        error "required generated clock path not found for $clock_name (cell=$matched_cell)"
     }
     create_generated_clock -add -name $clock_name \
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
+    puts "INFO: created generated clock $clock_name on $matched_cell"
 }
 
 # The GBus protected IPs mark sysbus payload data bits with LAST_VALUE
