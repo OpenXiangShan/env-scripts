@@ -155,10 +155,10 @@ uvhs::start_frontend_shell_compat
 synthesize_design -parallel_option frontend
 save_working_space
 uvhs::register_runtime_memory hw.dat $ddr_inst_path
-set fpga_diff_async_llc [uvhs::validate_flag UVHS_KMH_ASYNC_LLC \
-    [uvhs::env_or_default UVHS_KMH_ASYNC_LLC 0]]
-uvhs::write_stamp [file join hw.dat fpga_diff_async_llc] \
-    "frontend UVHS_KMH_ASYNC_LLC" $fpga_diff_async_llc
+set fpga_diff_async_soc [uvhs::validate_flag UVHS_ASYNC_SOC \
+    [uvhs::env_or_default UVHS_ASYNC_SOC 0]]
+uvhs::write_stamp [file join hw.dat fpga_diff_async_soc] \
+    "frontend UVHS_ASYNC_SOC" $fpga_diff_async_soc
 set fpga_diff_tmclk_ratio [uvhs::validate_positive_int32 UVHS_TMCLK_CPU_RATIO \
     [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO 50]]
 uvhs::write_stamp [file join hw.dat fpga_diff_tmclk_ratio] \

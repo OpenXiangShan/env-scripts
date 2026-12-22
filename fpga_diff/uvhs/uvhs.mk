@@ -25,14 +25,14 @@ UVHS_EXPORT_IP_JOBS := $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
 UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
-UVHS_KMH_ASYNC_LLC ?= 0
+UVHS_ASYNC_SOC ?= 0
 # Default CPU_CLK_IN period (ns): 10 ns (100 MHz) for single-FPGA non-KMH DUTs,
-# 20 ns (50 MHz) for async-LLC KMH, and 40 ns (25 MHz) for synchronous KMH.
-UVHS_CPU_CLK_PERIOD ?= $(if $(filter kmh xiangshan,$(CPU)),$(if $(filter 1,$(UVHS_KMH_ASYNC_LLC)),20,40),10)
-# Leave backend async-LLC mode empty unless the caller explicitly overrode it,
+# 20 ns (50 MHz) for async-SoC KMH, and 40 ns (25 MHz) for synchronous KMH.
+UVHS_CPU_CLK_PERIOD ?= $(if $(filter kmh xiangshan,$(CPU)),$(if $(filter 1,$(UVHS_ASYNC_SOC)),20,40),10)
+# Leave backend async-SoC mode empty unless the caller explicitly overrode it,
 # so standalone uvhs_backend adopts the mode recorded by uvhs_frontend while
 # still rejecting an explicit conflicting override.
-UVHS_EXPLICIT_KMH_ASYNC_LLC := $(if $(filter file,$(origin UVHS_KMH_ASYNC_LLC)),,$(UVHS_KMH_ASYNC_LLC))
+UVHS_EXPLICIT_ASYNC_SOC := $(if $(filter file,$(origin UVHS_ASYNC_SOC)),,$(UVHS_ASYNC_SOC))
 
 UVHS_DDR_RTL_INST := fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 UVHS_RUNTIME_LIB_DIR := $(UVHS_WORK_DIR)/.uvhs-runtime-lib
@@ -80,7 +80,7 @@ UVHS_FLOW_ENV = \
 	UVHS_KEEP_FPGAS="$(UVHS_KEEP_FPGAS)" \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
 	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
-	UVHS_KMH_ASYNC_LLC="$(UVHS_KMH_ASYNC_LLC)" \
+	UVHS_ASYNC_SOC="$(UVHS_ASYNC_SOC)" \
 	UVHS_CPU_CLK_PERIOD="$(UVHS_CPU_CLK_PERIOD)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
@@ -119,17 +119,16 @@ uvhs_preflight: check_project_name
 		for directory in "$(CORE_DIR)" "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
 			[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
 		done; \
-		if [[ "$(UVHS_KMH_ASYNC_LLC)" != 0 && "$(UVHS_KMH_ASYNC_LLC)" != 1 ]]; then \
-			echo "ERROR: UVHS_KMH_ASYNC_LLC must be 0 or 1: $(UVHS_KMH_ASYNC_LLC)" >&2; exit 1; \
+		if [[ "$(UVHS_ASYNC_SOC)" != 0 && "$(UVHS_ASYNC_SOC)" != 1 ]]; then \
+			echo "ERROR: UVHS_ASYNC_SOC must be 0 or 1: $(UVHS_ASYNC_SOC)" >&2; exit 1; \
 		fi; \
 		tmclk_ratio="$(UVHS_TMCLK_CPU_RATIO)"; \
 		if ! [[ "$$tmclk_ratio" =~ ^[1-9][0-9]*$$ ]] || ! (( $${#tmclk_ratio} < 10 || ($${#tmclk_ratio} == 10 && 10#$$tmclk_ratio <= 2147483647) )); then \
 			echo "ERROR: UVHS_TMCLK_CPU_RATIO must be an integer in [1, 2147483647], got $$tmclk_ratio" >&2; exit 1; \
 		fi; \
-		if [[ "$(UVHS_KMH_ASYNC_LLC)" == 1 ]]; then \
-			[[ "$(CPU)" == kmh ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 requires CPU=kmh, got $(CPU)" >&2; exit 1; }; \
-			[[ "$(DIFFTEST_HOSTIF)" == XDMA ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA, got $(DIFFTEST_HOSTIF)" >&2; exit 1; }; \
-			[[ "$(NO_DIFF)" != 1 ]] || { echo "ERROR: UVHS_KMH_ASYNC_LLC=1 does not support NO_DIFF=1" >&2; exit 1; }; \
+		if [[ "$(UVHS_ASYNC_SOC)" == 1 ]]; then \
+			[[ "$(DIFFTEST_HOSTIF)" == XDMA ]] || { echo "ERROR: UVHS_ASYNC_SOC=1 requires DIFFTEST_HOSTIF=XDMA, got $(DIFFTEST_HOSTIF)" >&2; exit 1; }; \
+			[[ "$(NO_DIFF)" != 1 ]] || { echo "ERROR: UVHS_ASYNC_SOC=1 does not support NO_DIFF=1" >&2; exit 1; }; \
 		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
 			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
@@ -153,7 +152,7 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
 
 uvhs_project: uvhs_prepare
-	NO_DIFF="$(NO_DIFF)" UVHS_KMH_ASYNC_LLC="$(UVHS_KMH_ASYNC_LLC)" \
+	NO_DIFF="$(NO_DIFF)" UVHS_ASYNC_SOC="$(UVHS_ASYNC_SOC)" \
 		UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
@@ -175,7 +174,7 @@ uvhs_bitstream: uvhs
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
-		UVHS_KMH_ASYNC_LLC="$(UVHS_EXPLICIT_KMH_ASYNC_LLC)" \
+		UVHS_ASYNC_SOC="$(UVHS_EXPLICIT_ASYNC_SOC)" \
 		UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
 		UVHS_PROBE_ENABLED="$(UVHS_EXPLICIT_PROBE_ENABLED)" \
 		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \

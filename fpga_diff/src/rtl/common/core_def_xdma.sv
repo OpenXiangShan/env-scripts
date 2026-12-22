@@ -1240,7 +1240,7 @@ wire [0:0]    br2cfg_wvalid;
   wire        inter_soc_clk;
   wire        inter_soc_sync_rstn;
   wire        inter_rtc_clk;
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
   wire        llc_clock_gate_enable;
   wire        inter_llc_clk;
   wire        inter_llc_sync_rstn;
@@ -1271,7 +1271,7 @@ wire [0:0]    br2cfg_wvalid;
 `endif
   assign sys_rstn_io = sys_rstn & ~io_host_reset;
   assign cpu_rstn_io = cpu_rstn & ~io_host_reset;
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
   assign difftest_ref_clk = cpu_clk_src_i;
 `else
   assign difftest_ref_clk = ref_clk_i;
@@ -1413,7 +1413,17 @@ wire [0:0]    br2cfg_wvalid;
   );
 `endif
 
-`ifdef UVHS_KMH_ASYNC_LLC
+  // Synchronize board sys_rstn into difftest_ref_clk with async-assert,
+  // sync-deassert semantics for SimTop.difftest_ref_reset in both sync and
+  // async-SoC modes.
+  wire difftest_ref_rstn_sync;
+  cdc_rstn_sync u_difftest_ref_rstn_sync (
+      .clk        (difftest_ref_clk),
+      .async_rstn (sys_rstn),
+      .sync_rstn  (difftest_ref_rstn_sync)
+  );
+
+`ifdef UVHS_ASYNC_SOC
   // Synchronize the asynchronous board system and CPU resets into the
   // free-running difftest_ref_clk domain before they drive SimTop.reset (and
   // thus the DiffTest gateway clockEnable), SOC_CLK_CTRL, RTC bypass, or
@@ -1446,19 +1456,16 @@ wire [0:0]    br2cfg_wvalid;
   wire difftest_clock_gate_enable_sync =
       difftest_clock_enable || ~io_host_diff_enable ||
       ~sys_rstn_io_difftest || ~cpu_rstn_io_difftest;
+  wire soc_clock_gate_enable = difftest_clock_gate_enable_sync;
+`else
+  wire soc_clock_gate_enable = difftest_clock_gate_enable;
+`endif
 
   DifftestClockGate SOC_CLK_CTRL(
       .CK  (cpu_clk_src_i),
-      .E   (difftest_clock_gate_enable_sync),
+      .E   (soc_clock_gate_enable),
       .Q   (inter_soc_clk)
   );
-`else
-  DifftestClockGate SOC_CLK_CTRL(
-      .CK  (cpu_clk_src_i),
-      .E   (difftest_clock_gate_enable),
-      .Q   (inter_soc_clk)
-  );
-`endif
 
   RST_SYNC #(
       .SYNC_STAGES(3),
@@ -1470,7 +1477,7 @@ wire [0:0]    br2cfg_wvalid;
       .sync_out (inter_soc_sync_rstn)
   );
 
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
   clk_en_cdc llc_gate_enable_sync (
       .src_clk  (difftest_ref_clk),
       .dst_clk  (ref_clk_i),
@@ -1516,34 +1523,34 @@ wire [0:0]    br2cfg_wvalid;
       .bypass   (rtc_bypass),
       .dst_en   (rtc_clock_gate_enable)
   );
+  wire rtc_clk_gate_en = rtc_clock_gate_enable;
+`else
+  wire rtc_clk_gate_en = difftest_clock_gate_enable;
+`endif
 
   DifftestClockGate RTC_CLK_CTRL(
       .CK  (tmclk),
-      .E   (rtc_clock_gate_enable),
+      .E   (rtc_clk_gate_en),
       .Q   (inter_rtc_clk)
   );
 `else
-  DifftestClockGate RTC_CLK_CTRL(
-      .CK  (tmclk),
-      .E   (difftest_clock_enable || ~io_host_diff_enable || ~sys_rstn_io || ~cpu_rstn_io ),
-      .Q   (inter_rtc_clk)
-  );
-`endif
-`else
+  wire difftest_ref_clk;
   wire inter_soc_clk;
   wire inter_rtc_clk;
   wire sys_rstn_io;
   wire cpu_rstn_io;
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
   wire inter_llc_clk;
   wire inter_llc_sync_rstn;
   wire llc_clock_gate_enable;
 
+  assign difftest_ref_clk = cpu_clk_src_i;
   assign inter_soc_clk = cpu_clk_src_i;
   assign inter_llc_clk = ref_clk_i;
   assign inter_llc_sync_rstn = cpu_rstn_io;
   assign llc_clock_gate_enable = 1'b1;
 `else
+  assign difftest_ref_clk = ref_clk_i;
   assign inter_soc_clk = ref_clk_i;
 `endif
   assign inter_rtc_clk = tmclk;
@@ -1661,7 +1668,7 @@ uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
     .ddr4ip_dut_axi_rready     (cpu2ddr_m2s_rready),
     .ddr4ip_dut_axi_rresp      (cpu2ddr_s2m_rresp),
     .ddr4ip_dut_axi_rvalid     (cpu2ddr_s2m_rvalid),
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
     .ddr4ip_dut_axi_aclk_en    (llc_clock_gate_enable),
 `else
     .ddr4ip_dut_axi_aclk_en    (difftest_clock_gate_enable),
@@ -1804,7 +1811,7 @@ SimTop_wrapper U_CPU_TOP(
     .difftest_from_host_axis_tlast   (difftest_from_host_axis_tlast),
     .difftest_clock_enable           (difftest_clock_enable),
     .difftest_ref_clock              (difftest_ref_clk),
-    .difftest_ref_reset              (~sys_rstn),
+    .difftest_ref_reset              (~difftest_ref_rstn_sync),
     .difftest_hostCtrl_reset         (io_host_reset),
     .difftest_hostCtrl_diffEnable    (io_host_diff_enable),
     .difftest_hostCtrl_ilaTrigger    (io_host_ila_trigger),
@@ -1827,10 +1834,10 @@ SimTop_wrapper U_CPU_TOP(
     .difftest_cfg_axilite_rready     (difftest_cfg_axilite_rready),
 `endif
     .inter_soc_clk                  (inter_soc_clk),
-`ifdef UVHS_KMH_ASYNC_LLC
-    .llc_async_clock                (inter_llc_clk),
+`ifdef UVHS_ASYNC_SOC
+    .soc_async_clock                (inter_llc_clk),
 `endif
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
 `ifndef NO_DIFF
     .sys_rstn_i                     (cpu_rstn_io_difftest),
 `else
@@ -2015,7 +2022,7 @@ syscfg U_SYS_CFG(
 assign hpm_dig_result = 0;
 
 AXI_bridge CFG_AXI_bridge_i
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
        (.SYS_INTER_CLK          (inter_llc_clk),
 `ifdef UVHS
         .SYS_INTER_ARESETN      (inter_llc_sync_rstn),

@@ -81,35 +81,42 @@ foreach {label patterns} {
 }
 puts "INFO: XDMA CDC total ASYNC_REG count=[llength $fpga_diff_xdma_cdc_cells]"
 
+proc fpga_diff_uvin_patterns {prefix {suffix *}} {
+    return [list "${prefix}/${suffix}" "${prefix}_UVin_${suffix}"]
+}
+
+proc fpga_diff_nested_uvin_roots {base parent child {suffix ""}} {
+    return [list \
+        "${base}/${parent}/${child}/${suffix}" \
+        "${base}/${parent}/${child}_UVin_${suffix}" \
+        "${base}/${parent}_UVin_${child}/${suffix}" \
+        "${base}/${parent}_UVin_${child}_UVin_${suffix}"]
+}
+
+set fpga_diff_xstop_pfx "*/U_CPU_TOP/u_XSTop"
 set fpga_diff_async_llc_cdc_cells {}
-foreach {label patterns} {
-    difftest_mem_cdc {
-        */U_CPU_TOP/u_XSTop/difftest_commandCDC/ackSync_*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_commandCDC/reqSync_*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_statusCDC/ackSync_*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_statusCDC/reqSync_*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_memReset*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_memCtrl/*pcieReset*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_memCtrl/*enableSync*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_memCtrl/*PtrGraySync_*_reg*
-        */U_CPU_TOP/u_XSTop/difftest_host/*PtrGraySync_*_reg*
-    }
-    rocket_async_sync {
-        */U_CPU_TOP/u_XSTop/soc/*output_chain*sync_0_reg*
-        */U_CPU_TOP/u_XSTop/soc/*output_chain*sync_1_reg*
-        */U_CPU_TOP/u_XSTop/soc/*output_chain*sync_2_reg*
-    }
-    clk_en_cdc {
-        */core_def/difftest_sys_rstn_sync/*_reg*
-        */core_def/difftest_sys_rstn_sync_UVin_*_reg*
-        */core_def/difftest_cpu_rstn_sync/*_reg*
-        */core_def/difftest_cpu_rstn_sync_UVin_*_reg*
-        */core_def/llc_gate_enable_sync/*sync*_reg*
-        */core_def/llc_gate_enable_sync_UVin_*sync*_reg*
-        */core_def/rtc_gate_enable_sync/*sync*_reg*
-        */core_def/rtc_gate_enable_sync_UVin_*sync*_reg*
-    }
-} {
+foreach {label patterns} [list \
+    difftest_mem_cdc [concat \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_commandCDC" ackSync_*_reg*] \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_commandCDC" reqSync_*_reg*] \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_statusCDC" ackSync_*_reg*] \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_statusCDC" reqSync_*_reg*] \
+        [list \
+            "${fpga_diff_xstop_pfx}/difftest_memReset*_reg*" \
+            "${fpga_diff_xstop_pfx}/difftest_memCtrl/*pcieReset*_reg*" \
+            "${fpga_diff_xstop_pfx}/difftest_memCtrl/*enableSync*_reg*" \
+            "${fpga_diff_xstop_pfx}/difftest_memCtrl/*PtrGraySync_*_reg*" \
+            "${fpga_diff_xstop_pfx}/difftest_host/*PtrGraySync_*_reg*"]] \
+    rocket_async_sync [list \
+        "${fpga_diff_xstop_pfx}/soc/*output_chain*sync_0_reg*" \
+        "${fpga_diff_xstop_pfx}/soc/*output_chain*sync_1_reg*" \
+        "${fpga_diff_xstop_pfx}/soc/*output_chain*sync_2_reg*"] \
+    clk_en_cdc [concat \
+        [fpga_diff_uvin_patterns "*/core_def/u_difftest_ref_rstn_sync" *_reg*] \
+        [fpga_diff_uvin_patterns "*/core_def/difftest_sys_rstn_sync" *_reg*] \
+        [fpga_diff_uvin_patterns "*/core_def/difftest_cpu_rstn_sync" *_reg*] \
+        [fpga_diff_uvin_patterns "*/core_def/llc_gate_enable_sync" *sync*_reg*] \
+        [fpga_diff_uvin_patterns "*/core_def/rtc_gate_enable_sync" *sync*_reg*]]] {
     foreach cell [fpga_diff_mark_async_regs $label $patterns] {
         if {[lsearch -exact $fpga_diff_async_llc_cdc_cells $cell] < 0} {
             lappend fpga_diff_async_llc_cdc_cells $cell
@@ -174,18 +181,6 @@ if {[llength $fpga_diff_async_groups] >= 4} {
 # Constrain intra-FPGA CDC bus skews across the async-LLC partitions.
 # In Vivado, set_bus_skew remains enforced alongside set_clock_groups
 # -asynchronous, whereas set_max_delay -datapath_only is overridden.
-proc fpga_diff_uvin_patterns {prefix {suffix *}} {
-    return [list "${prefix}/${suffix}" "${prefix}_UVin_${suffix}"]
-}
-
-proc fpga_diff_nested_uvin_roots {base parent child {suffix ""}} {
-    return [list \
-        "${base}/${parent}/${child}/${suffix}" \
-        "${base}/${parent}/${child}_UVin_${suffix}" \
-        "${base}/${parent}_UVin_${child}/${suffix}" \
-        "${base}/${parent}_UVin_${child}_UVin_${suffix}"]
-}
-
 proc fpga_diff_collect_seq_cells {patterns} {
     set cells {}
     foreach pat $patterns {
@@ -200,7 +195,6 @@ proc fpga_diff_collect_seq_cells {patterns} {
 
 # Detect ownership per functional block so moving non-H2C difftest_memCtrl to
 # F0 enforces fail-closed constraints strictly on the FPGA owning each block.
-set fpga_diff_xstop_pfx "*/U_CPU_TOP/u_XSTop"
 set fpga_diff_h2c_fifo_roots \
     [fpga_diff_nested_uvin_roots "${fpga_diff_xstop_pfx}/difftest_memCtrl" h2c fifo]
 set fpga_diff_c2h_fifo_roots \

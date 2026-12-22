@@ -23,38 +23,25 @@ module clk_en_cdc (
     localparam [1:0] S_PAUSED         = 2'd2;
     localparam [1:0] S_RUN_WAIT_HIGH  = 2'd3;
 
-    (* ASYNC_REG = "TRUE" *) reg src_rstn_sync_0;
-    (* ASYNC_REG = "TRUE" *) reg src_rstn_sync_1;
-    (* ASYNC_REG = "TRUE" *) reg dst_rstn_sync_0;
-    (* ASYNC_REG = "TRUE" *) reg dst_rstn_sync_1;
+    wire      src_rstn;
+    wire      dst_rstn;
     reg [1:0] src_state;
     reg       src_en_hold;
     reg       src_resume_pending;
     (* ASYNC_REG = "TRUE" *) reg [1:0] ack_sync;
     (* ASYNC_REG = "TRUE" *) reg [1:0] en_sync;
 
-    always @(posedge src_clk or negedge sys_rstn) begin
-        if (!sys_rstn) begin
-            src_rstn_sync_0 <= 1'b0;
-            src_rstn_sync_1 <= 1'b0;
-        end else begin
-            src_rstn_sync_0 <= 1'b1;
-            src_rstn_sync_1 <= src_rstn_sync_0;
-        end
-    end
+    cdc_rstn_sync u_src_rstn_sync (
+        .clk        (src_clk),
+        .async_rstn (sys_rstn),
+        .sync_rstn  (src_rstn)
+    );
 
-    always @(posedge dst_clk or negedge sys_rstn) begin
-        if (!sys_rstn) begin
-            dst_rstn_sync_0 <= 1'b0;
-            dst_rstn_sync_1 <= 1'b0;
-        end else begin
-            dst_rstn_sync_0 <= 1'b1;
-            dst_rstn_sync_1 <= dst_rstn_sync_0;
-        end
-    end
-
-    wire src_rstn = src_rstn_sync_1;
-    wire dst_rstn = dst_rstn_sync_1;
+    cdc_rstn_sync u_dst_rstn_sync (
+        .clk        (dst_clk),
+        .async_rstn (sys_rstn),
+        .sync_rstn  (dst_rstn)
+    );
 
     always @(posedge dst_clk or negedge dst_rstn) begin
         if (!dst_rstn) begin

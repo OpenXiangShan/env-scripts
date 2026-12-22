@@ -5,7 +5,7 @@
 source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
 set_working_space hw.dat
 
-set fpga_diff_async_llc_file [file join hw.dat fpga_diff_async_llc]
+set fpga_diff_async_soc_file [file join hw.dat fpga_diff_async_soc]
 set fpga_diff_ratio_file [file join hw.dat fpga_diff_tmclk_ratio]
 set fpga_diff_probe_file [file join hw.dat fpga_diff_probe_enabled]
 
@@ -20,9 +20,9 @@ if {[info exists ::env(UVHS_PROBE_ENABLED)]} {
     set fpga_diff_backend_env_probe ""
 }
 
-set fpga_diff_async_llc [uvhs::resolve_frontend_stamp \
-    $fpga_diff_async_llc_file UVHS_KMH_ASYNC_LLC uvhs::validate_flag \
-    [uvhs::env_or_default UVHS_KMH_ASYNC_LLC ""]]
+set fpga_diff_async_soc [uvhs::resolve_frontend_stamp \
+    $fpga_diff_async_soc_file UVHS_ASYNC_SOC uvhs::validate_flag \
+    [uvhs::env_or_default UVHS_ASYNC_SOC ""]]
 set fpga_diff_tmclk_ratio [uvhs::resolve_frontend_stamp \
     $fpga_diff_ratio_file UVHS_TMCLK_CPU_RATIO uvhs::validate_positive_int32 \
     [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO ""]]
@@ -30,9 +30,9 @@ set fpga_diff_probe_enabled [uvhs::resolve_frontend_stamp \
     $fpga_diff_probe_file UVHS_PROBE_ENABLED uvhs::validate_flag \
     $fpga_diff_backend_env_probe]
 
-if {$fpga_diff_async_llc eq "1" &&
+if {$fpga_diff_async_soc eq "1" &&
     [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] ne "XDMA"} {
-    error "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA"
+    error "UVHS_ASYNC_SOC=1 requires DIFFTEST_HOSTIF=XDMA"
 }
 
 set fpga_diff_pnr_threads [uvhs::env_or_default UVHS_PNR_MAX_THREADS 4]
@@ -131,7 +131,7 @@ foreach {clock_name master_name cell_name} {
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
 }
 
-if {$fpga_diff_async_llc eq "1"} {
+if {$fpga_diff_async_soc eq "1"} {
     set rtc_gated_clock [get_clocks -quiet RTC_GATED_CLK]
     if {[llength $rtc_gated_clock] != 1} {
         error "expected exactly one RTC_GATED_CLK in async-LLC mode, got: $rtc_gated_clock"
@@ -265,7 +265,7 @@ create_strategy -name xs_xsv_balance_5iter -base uv_placer_balance_slrs -force \
     -post_route_phys_strategy " -directive Explore"
 
 set_strategy -strategy {uv_placer_balance_slrs}
-if {$fpga_diff_async_llc eq "1"} {
+if {$fpga_diff_async_soc eq "1"} {
     set_strategy -strategy {xs_xsv_balance_5iter} -fpga {b0.f2}
     puts "INFO: assigned b0.f2 PnR strategy: xs_xsv_balance_5iter"
 }
@@ -286,7 +286,7 @@ compile_fpga -parallel_option fpga -runOnly -explore
 report_path -max_path 100
 report_system_performance
 commit_runtime_data
-uvhs::write_stamp $fpga_diff_async_llc_file "build UVHS_KMH_ASYNC_LLC" $fpga_diff_async_llc
+uvhs::write_stamp $fpga_diff_async_soc_file "build UVHS_ASYNC_SOC" $fpga_diff_async_soc
 uvhs::write_stamp $fpga_diff_ratio_file "build UVHS_TMCLK_CPU_RATIO" $fpga_diff_tmclk_ratio
 uvhs::write_stamp $fpga_diff_probe_file "build UVHS_PROBE_ENABLED" $fpga_diff_probe_enabled
 puts "UVHS_BACKEND_SUCCESS"

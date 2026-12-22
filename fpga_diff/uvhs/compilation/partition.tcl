@@ -79,7 +79,7 @@ set uvhs_nocmisc_f2_children {
     syscnt
     time_source
 }
-set uvhs_async_llc [expr {[uvhs::env_or_default UVHS_KMH_ASYNC_LLC 0] eq "1"}]
+set uvhs_async_llc [expr {[uvhs::env_or_default UVHS_ASYNC_SOC 0] eq "1"}]
 if {$uvhs_async_llc} {
     # Keep syscnt and its RTC->LLC timer AsyncQueue with the slow SoC xbar on
     # F0; XSTop's LLC->core clint_time_source/time_sink AsyncQueue stays
@@ -273,6 +273,14 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
             set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_stable_cells]
         }
         unset uvhs_stable_cdc uvhs_stable_cells
+        set uvhs_core_int_cdc_cells [concat \
+            [uvhs_direct_child_cells $uvhs_soc_prefix core_int_cdc_*] \
+            [get_cells -quiet ${uvhs_soc_prefix}core_int_cdc_*_UVin_*]]
+        if {![llength $uvhs_core_int_cdc_cells]} {
+            error "expected core_int_cdc_* interrupt synchronizer cells on b0.f2"
+        }
+        set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_core_int_cdc_cells]
+        unset uvhs_core_int_cdc_cells
 
         # Anchor the whole slow SoC hierarchy, including direct logic between
         # its children, so the partitioner cannot route local paths via F2.
@@ -282,10 +290,13 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         }
         lappend uvhs_memory_path_cells [lindex $uvhs_nocmisc_root 0]
         foreach domain {sysclk devclk} {
-            set uvhs_reset_cells [get_cells -quiet \
-                core_def/xilnx_crg_UVin_${domain}_rstn_UVin_*_reg*]
-            if {[llength $uvhs_reset_cells] != 4} {
-                error "expected four ${domain} reset synchronizer registers, got [llength $uvhs_reset_cells]"
+            set uvhs_reset_cells [get_cells -quiet core_def/xilnx_crg/${domain}_rstn]
+            if {[llength $uvhs_reset_cells] != 1} {
+                set uvhs_reset_cells [get_cells -quiet \
+                    core_def/xilnx_crg_UVin_${domain}_rstn_UVin_*_reg*]
+                if {[llength $uvhs_reset_cells] != 4} {
+                    error "expected ${domain}_rstn cell or four flattened reset synchronizer registers, got [llength $uvhs_reset_cells]"
+                }
             }
             set uvhs_config_path_cells [concat $uvhs_config_path_cells $uvhs_reset_cells]
         }
@@ -323,6 +334,16 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
             $uvhs_nocmisc_f0_cells]
     }
+    set uvhs_ref_rstn_cells [get_cells -quiet core_def/u_difftest_ref_rstn_sync]
+    if {![llength $uvhs_ref_rstn_cells]} {
+        set uvhs_ref_rstn_cells [get_cells -quiet core_def/u_difftest_ref_rstn_sync_UVin_*_reg*]
+    }
+    if {[llength $uvhs_ref_rstn_cells]} {
+        set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_ref_rstn_cells]
+    } elseif {$uvhs_async_llc} {
+        error "expected u_difftest_ref_rstn_sync cells on b0.f2"
+    }
+    unset uvhs_ref_rstn_cells
     if {$uvhs_hostif eq "GBUS"} {
         # XDMA is not instantiated.  Require the GBus host cells that stay on F2.
         set uvhs_missing_gbus_host_cells {}

@@ -503,20 +503,16 @@ proc uvhs_parse_tmclk_ratio {name raw} {
 
 proc uvhs_is_async_llc_db {db_path clock_names} {
     if {$db_path ne ""} {
-        set stamp_file [file join $db_path fpga_diff_async_llc]
+        set stamp_file [file join $db_path fpga_diff_async_soc]
         if {[file isfile $stamp_file]} {
             set fp [open $stamp_file r]
             set raw [string trim [read $fp]]
             close $fp
             if {$raw ni {0 1}} {
-                error "recorded build UVHS_KMH_ASYNC_LLC must be 0 or 1: '$raw'"
+                error "recorded build UVHS_ASYNC_SOC must be 0 or 1: '$raw'"
             }
             return [expr {$raw eq "1"}]
         }
-    }
-    if {[info exists ::uvhs_is_async_llc] &&
-        (![info exists ::uvhs_db_path] || $db_path eq "" || $db_path eq $::uvhs_db_path)} {
-        return $::uvhs_is_async_llc
     }
     return [expr {"llc_clk_p" in $clock_names}]
 }
@@ -551,14 +547,8 @@ proc uvhs_resolve_tmclk_ratio {db_path {clock_names ""}} {
         return $build_ratio
     }
     if {$is_async_llc} {
-        if {$env_ratio ne ""} {
-            puts [format \
-                "WARN: async-LLC database %s is missing fpga_diff_tmclk_ratio; using explicit UVHS_TMCLK_CPU_RATIO=%d" \
-                $db_path $env_ratio]
-            return $env_ratio
-        }
         error [format \
-            "async-LLC database %s is missing fpga_diff_tmclk_ratio; set UVHS_TMCLK_CPU_RATIO explicitly or rerun uvhs_backend" \
+            "async-SoC database %s is missing fpga_diff_tmclk_ratio; rerun uvhs_backend" \
             $db_path]
     }
     return [expr {$env_ratio ne "" ? $env_ratio : 50}]

@@ -24,8 +24,8 @@ module fpga_top_debug
    input                 clk5_p, // debug / UART 50MHz (Vivado)
    input                 clk5_n,
 `ifdef UVHS
-`ifdef UVHS_KMH_ASYNC_LLC
-   input                 llc_clk_p, // UVHS asynchronous LLC / SoC clock
+`ifdef UVHS_ASYNC_SOC
+   input                 llc_clk_p, // UVHS asynchronous SoC/LLC clock
    input                 llc_clk_n,
 `endif
 `endif
@@ -183,7 +183,7 @@ wire   dbg_clk_buf;
 assign tmclk_buf = clk8_p;
 assign cqetmclk_buf = clk6_p;
 assign dbg_clk_buf = clk5_p;
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
 wire   llc_clk_buf;
 assign llc_clk_buf = llc_clk_p;
 `endif
@@ -255,7 +255,7 @@ IBUFDS_GTE4 refclk2_ibuf (
 
 `ifdef UVHS
 assign        cpu_clk_src_i = dbg_clk_buf;
-`ifdef UVHS_KMH_ASYNC_LLC
+`ifdef UVHS_ASYNC_SOC
 assign        ref_clk_i = llc_clk_buf;
 `else
 assign        ref_clk_i = cpu_clk_src_i;
