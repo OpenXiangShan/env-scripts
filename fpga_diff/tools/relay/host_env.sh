@@ -14,28 +14,33 @@ if [[ ${1-} == --cleanup ]]; then
   rm -rf -- "$session"
   exit 0
 fi
-board=${XDMA_RELAY_BOARD-}
+board=${FPGA_RELAY_BOARD-}
 if [[ -z $board ]]; then
-  echo 'ERROR: XDMA_RELAY_BOARD is required' >&2
+  echo 'ERROR: FPGA_RELAY_BOARD is required' >&2
   exit 2
 fi
-[[ ${DIFFTEST_HOSTIF:-XDMA} == XDMA ]] || {
-  echo 'ERROR: XDMA relay requires DIFFTEST_HOSTIF=XDMA' >&2; exit 2;
+hostif=${DIFFTEST_HOSTIF:-XDMA}
+[[ $hostif == XDMA || $hostif == GBUS ]] || {
+  echo "ERROR: relay requires DIFFTEST_HOSTIF=XDMA or GBUS (got $hostif)" >&2; exit 2;
 }
-listen=${XDMA_RELAY_LISTEN-}
-port=${XDMA_RELAY_PORT:-55273}
-daemon=${XDMA_RELAY_DAEMON:-fpga-xdma-relay}
+listen=${FPGA_RELAY_LISTEN-}
+port=${FPGA_RELAY_PORT:-55273}
+if [[ $hostif == GBUS ]]; then
+  daemon=${FPGA_RELAY_DAEMON:-fpga-gbus-relay}
+else
+  daemon=${FPGA_RELAY_DAEMON:-fpga-xdma-relay}
+fi
 [[ $port =~ ^[0-9]+$ && $port -ge 1 && $port -le 65535 ]] || {
-  echo 'ERROR: XDMA_RELAY_PORT must be 1..65535' >&2
+  echo 'ERROR: FPGA_RELAY_PORT must be 1..65535' >&2
   exit 2
 }
-[[ ${XDMA_RELAY_ZSTD:-1} == 0 || ${XDMA_RELAY_ZSTD:-1} == 1 ]] || {
-  echo 'ERROR: XDMA_RELAY_ZSTD must be 0 or 1' >&2; exit 2;
-}
+gbus_host=${GBUS_HOST:-127.0.0.1}
+gbus_board=${GBUS_BOARD:-0}
+gbus_fpga=${GBUS_FPGA:-2}
 backend_env=
 if (( $# )); then backend_env=$("$@"); eval "$backend_env"; fi
 backend_cleanup=${FPGA_HOST_CLEANUP_CMD-:}
-session=$(mktemp -d "${TMPDIR:-/tmp}/fpga-xdma-relay.XXXXXXXX")
+session=$(mktemp -d "${TMPDIR:-/tmp}/fpga-relay.XXXXXXXX")
 chmod 700 "$session"
 script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/host_env.sh
 cleanup() {
@@ -51,7 +56,14 @@ printf '\n' >> "$session/token"
 mkfifo "$session/control"
 remote_script=$(cat <<'REMOTE'
 set -euo pipefail
-session=$(mktemp -d /tmp/fpga-xdma-relay.XXXXXXXX)
+daemon_bin=$1
+connect=$2
+port=$3
+hostif=$4
+gbus_host=$5
+gbus_board=$6
+gbus_fpga=$7
+session=$(mktemp -d /tmp/fpga-relay.XXXXXXXX)
 umask 077
 pid=
 cleanup() {
@@ -72,26 +84,36 @@ trap 'exit 1' HUP INT TERM
 read -r token
 printf '%s\n' "$token" > "$session/token"
 unset token
-daemon=$(command -v -- "$1") && [[ -x $daemon ]] || {
+daemon=$(command -v -- "$daemon_bin") && [[ -x $daemon ]] || {
   echo 'ERROR: relay daemon is not executable or not in PATH' >&2; exit 2;
 }
-connect=$2
 if [[ -z $connect ]]; then
   connect=${SSH_CONNECTION-}
   connect=${connect%% *}
 fi
-[[ -n $connect ]] || { echo 'ERROR: set XDMA_RELAY_LISTEN for the board connection' >&2; exit 2; }
-command -v fuser >/dev/null || { echo 'ERROR: fuser is required on the XDMA board host' >&2; exit 2; }
-for device in /dev/xdma0_user /dev/xdma0_h2c_* /dev/xdma0_c2h_*; do
-  [[ -e $device ]] || continue
-  if fuser "$device" >/dev/null 2>&1; then
-    echo "ERROR: XDMA device is already in use: $device" >&2; exit 2
-  fi
-done
-args=(--connect "$connect" --port "$3" --token-file "$session/token")
-[[ $4 == 0 ]] || args+=(--zstd)
+[[ -n $connect ]] || { echo 'ERROR: set FPGA_RELAY_LISTEN for the board connection' >&2; exit 2; }
+if [[ $hostif == XDMA ]]; then
+  command -v fuser >/dev/null || { echo 'ERROR: fuser is required on the XDMA board host' >&2; exit 2; }
+  for device in /dev/xdma0_user /dev/xdma0_h2c_* /dev/xdma0_c2h_*; do
+    [[ -e $device ]] || continue
+    if fuser "$device" >/dev/null 2>&1; then
+      echo "ERROR: XDMA device is already in use: $device" >&2; exit 2
+    fi
+  done
+fi
+args=(--connect "$connect" --port "$port" --token-file "$session/token")
+if [[ $hostif == GBUS ]]; then
+  args+=(--gbus-host "$gbus_host" --board "$gbus_board" --fpga "$gbus_fpga")
+fi
 "$daemon" "${args[@]}" &
 pid=$!
+sleep 0.2
+if ! kill -0 "$pid" 2>/dev/null; then
+  rc=0
+  wait "$pid" || rc=$?
+  echo "ERROR: relay daemon exited immediately (rc=$rc)" >&2
+  exit 1
+fi
 printf 'LISTEN=%s\n' "$connect"
 printf 'READY\n'
 # A failed daemon releases its session even if the compute host never starts.
@@ -102,8 +124,8 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 REMOTE
 )
-printf -v remote_command 'bash -c %q -- %q %q %q %q' \
-  "$remote_script" "$daemon" "$listen" "$port" "${XDMA_RELAY_ZSTD:-1}"
+printf -v remote_command 'bash -c %q -- %q %q %q %q %q %q %q' \
+  "$remote_script" "$daemon" "$listen" "$port" "$hostif" "$gbus_host" "$gbus_board" "$gbus_fpga"
 # Keep stdin open until cleanup writes stop; never detach the daemon.
 exec 3<> "$session/control"
 cat "$session/token" >&3
@@ -123,13 +145,13 @@ for _ in {1..150}; do
   if grep -qx READY "$session/daemon.log"; then break; fi
   if ! kill -0 "$ssh_pid" 2>/dev/null; then
     cat "$session/daemon.log" >&2
-    echo 'ERROR: XDMA relay startup failed' >&2; exit 1
+    echo 'ERROR: FPGA relay startup failed' >&2; exit 1
   fi
   sleep 0.1
 done
 if ! grep -qx READY "$session/daemon.log"; then
   cat "$session/daemon.log" >&2
-  echo 'ERROR: timed out starting XDMA relay over SSH' >&2
+  echo 'ERROR: timed out starting FPGA relay over SSH' >&2
   kill "$ssh_pid" 2>/dev/null || true
   exit 1
 fi
@@ -137,10 +159,16 @@ if [[ -z $listen ]]; then
   listen=$(sed -n 's/^LISTEN=//p' "$session/daemon.log")
 fi
 printf '%s\n' "$backend_env"
-printf 'export XDMA_RELAY_LISTEN=%q\n' "$listen"
-printf 'export XDMA_RELAY_PORT=%q\n' "$port"
-printf 'export XDMA_RELAY_TOKEN_FILE=%q\n' "$session/token"
-printf 'export XDMA_RELAY_LOG=%q\n' "$session/daemon.log"
+printf 'export FPGA_RELAY_LISTEN=%q\n' "$listen"
+printf 'export FPGA_RELAY_PORT=%q\n' "$port"
+printf 'export FPGA_RELAY_TOKEN_FILE=%q\n' "$session/token"
+printf 'export FPGA_RELAY_LOG=%q\n' "$session/daemon.log"
+if [[ -n ${FPGA_RELAY_COMPRESSED_POOL+x} ]]; then
+  printf 'export FPGA_RELAY_COMPRESSED_POOL=%q\n' "$FPGA_RELAY_COMPRESSED_POOL"
+fi
+if [[ -n ${FPGA_RELAY_POOL_MB+x} ]]; then
+  printf 'export FPGA_RELAY_POOL_MB=%q\n' "$FPGA_RELAY_POOL_MB"
+fi
 printf -v relay_cleanup 'bash %q --cleanup %q' "$script" "$session"
 printf 'export FPGA_HOST_CLEANUP_CMD=%q\n' "$relay_cleanup; $backend_cleanup"
 trap - EXIT
