@@ -97,16 +97,41 @@ proc uvhs_release_cpu_after_memory {} {
 
 proc uvhs_find_gbus_endpoint {} {
     set ip_info [query -ipinfo -tclobj]
+    set flash_fpga [expr {[info exists ::env(UVHS_FLASH_FPGA)] ? [string tolower [string trim $::env(UVHS_FLASH_FPGA)]] : ""}]
+    if {$flash_fpga eq "" && [info exists ::uvhs_db_path] && $::uvhs_db_path ne ""} {
+        set flash_fpga_file [file join $::uvhs_db_path fpga_diff_flash_fpga]
+        if {[file isfile $flash_fpga_file]} {
+            set fh [open $flash_fpga_file r]
+            set flash_fpga [string tolower [string trim [read $fh]]]
+            close $fh
+        }
+    }
+    if {$flash_fpga ne "" && ![regexp {^f[0-9]+$} $flash_fpga]} {
+        error "UVHS_FLASH_FPGA must be of the form f<N>, got '$flash_fpga'"
+    }
+    set flash_instance [expr {[info exists ::env(UVHS_FLASH_INSTANCE)] ? [string trim $::env(UVHS_FLASH_INSTANCE)] : ""}]
+    if {$flash_instance ne "" && ![regexp {^[0-9]+$} $flash_instance]} {
+        error "UVHS_FLASH_INSTANCE must be a non-negative integer, got '$flash_instance'"
+    }
+    set all_endpoints {}
     set endpoints {}
     foreach line [split $ip_info "\n"] {
         if {[regexp -nocase {^\s*\S+\s+\S+\s+B([0-9]+)\.F([0-9]+)\s+[0-9]+\s+\S+\s+gbus\s+([0-9]+)} \
             $line -> board_index fpga_index instance]} {
-            lappend endpoints [list $board_index f$fpga_index $instance]
+            set ep [list $board_index f$fpga_index $instance]
+            lappend all_endpoints $ep
+            if {($flash_fpga eq "" || $flash_fpga eq "f$fpga_index") &&
+                ($flash_instance eq "" || $flash_instance eq $instance)} {
+                lappend endpoints $ep
+            }
         }
     }
+    set all_endpoints [lsort -unique $all_endpoints]
     set endpoints [lsort -unique $endpoints]
     if {[llength $endpoints] != 1} {
-        error "expected one generalBus endpoint, got [llength $endpoints]: $endpoints"
+        error [format \
+            "expected one generalBus endpoint (fpga='%s', instance='%s'; set UVHS_FLASH_FPGA and/or UVHS_FLASH_INSTANCE to disambiguate), matched %d: %s (all: %s)" \
+            $flash_fpga $flash_instance [llength $endpoints] $endpoints $all_endpoints]
     }
     return [lindex $endpoints 0]
 }
@@ -132,9 +157,10 @@ proc uvhs_write_flash_gbus {input_file base capacity} {
         error "flash image is $payload_size bytes, capacity is $capacity bytes"
     }
 
-    set transfer_size [expr {($payload_size + 7) & ~7}]
+    # Pad to 32 bytes so 256-bit GBus (and 64-bit XDMA) GeneralBus DMA transfers full beats.
+    set transfer_size [expr {($payload_size + 31) & ~31}]
     if {$transfer_size > $capacity} {
-        error "8-byte-aligned flash transfer exceeds capacity: $transfer_size > $capacity"
+        error "32-byte-aligned flash transfer exceeds capacity: $transfer_size > $capacity"
     }
     append payload [string repeat "\x00" [expr {$transfer_size - $payload_size}]]
 
@@ -234,6 +260,26 @@ proc uvhs_write_ddr_pairs {input_file rtl_path data_width} {
     }
     close $input
     puts "INFO: DDR backdoor write completed: $input_file"
+}
+
+proc uvhs_fixed_gbus_host_clk_hz {{db_path ""}} {
+    if {$db_path eq "" && [info exists ::uvhs_db_path]} {
+        set db_path $::uvhs_db_path
+    }
+    if {$db_path eq ""} {
+        return 0
+    }
+    set stamp_file [file join $db_path fpga_diff_gbus_host_clk_hz]
+    if {![file isfile $stamp_file]} {
+        return 0
+    }
+    set fh [open $stamp_file r]
+    set val [string trim [read $fh]]
+    close $fh
+    if {![regexp {^[1-9][0-9]*$} $val]} {
+        error "invalid GBUS host clock metadata in $stamp_file: '$val'"
+    }
+    return $val
 }
 
 proc uvhs_query_clock_frequency {clock} {
@@ -876,6 +922,7 @@ proc uvhs_initialize_runtime {} {
         set db_path [file normalize [file join [pwd] .. hw.dat]]
     }
     puts "INFO: loading runtime database $db_path"
+    set ::uvhs_db_path $db_path
     load_db -db $db_path
 
     config -connector

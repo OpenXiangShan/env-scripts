@@ -1,5 +1,7 @@
 namespace eval uvhs {
     variable script_dir [file dirname [file normalize [info script]]]
+    variable gbus_host_clk_hz 100000000
+    variable gbus_host_clk_period_ns 10.0
 
     proc path {name} {
         variable script_dir

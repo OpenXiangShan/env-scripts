@@ -27,17 +27,25 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
 
 proc fpga_diff_set_async_clock_groups {} {
     set groups [list]
-    foreach clock {TMCLK ddr_ref_clk CPU_CLK_IN UART_CLK_IN jtag_vclk} {
+    foreach clock {TMCLK CPU_CLK_IN UART_CLK_IN jtag_vclk} {
         set clks [get_clocks -quiet -include_generated_clocks $clock]
         if {[llength $clks]} {
             lappend groups -group $clks
         }
     }
-    set pcie_clocks [concat \
+    # Keep ddr_ref_clk and GBus MMCM clocks in one combined group (GBUS_HOST_CLK
+    # is absent on XDMA builds; PCIe clocks are absent on GBus builds).
+    set ddr_gbus_clocks [lsort -unique [concat \
+        [get_clocks -quiet -include_generated_clocks ddr_ref_clk] \
+        [get_clocks -quiet -include_generated_clocks GBUS_HOST_CLK]]]
+    if {[llength $ddr_gbus_clocks]} {
+        lappend groups -group $ddr_gbus_clocks
+    }
+    set pcie_clocks [lsort -unique [concat \
         [get_clocks -quiet -include_generated_clocks pcie_ep_refclk] \
-        [get_clocks -quiet XDMA_AXI_ACLK]]
+        [get_clocks -quiet XDMA_AXI_ACLK]]]
     if {[llength $pcie_clocks]} {
-        lappend groups -group [lsort -unique $pcie_clocks]
+        lappend groups -group $pcie_clocks
     }
     if {[llength $groups] >= 4} {
         set_clock_groups -asynchronous {*}$groups

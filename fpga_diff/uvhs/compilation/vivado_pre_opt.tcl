@@ -72,6 +72,10 @@ foreach {label patterns} {
         */core_def/xdma_ep_i/xdma_0/inst/pcie4c_ip_i/inst/*/*rst*sync*reg*
         */core_def/xdma_ep_i/xdma_0/inst/pcie4c_ip_i/inst/*/*reset*sync*reg*
     }
+    gbus_reset_sync {
+        */core_def/gbus_rstn_sync_ff_reg*
+        */core_def/gbus_sys_rstn_sync_ff_reg*
+    }
 } {
     foreach cell [fpga_diff_mark_async_regs $label $patterns] {
         if {[lsearch -exact $fpga_diff_xdma_cdc_cells $cell] < 0} {
@@ -108,15 +112,14 @@ foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
 
 set fpga_diff_hostif XDMA
 if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
-    set fpga_diff_hostif $::env(DIFFTEST_HOSTIF)
+    set fpga_diff_hostif [string toupper $::env(DIFFTEST_HOSTIF)]
 }
 
 set fpga_diff_async_groups [list]
-set fpga_diff_async_clock_names {TMCLK ddr_ref_clk CPU_CLK_IN jtag_vclk}
-if {[string toupper $fpga_diff_hostif] eq "GBUS"} {
+set fpga_diff_async_clock_names {TMCLK CPU_CLK_IN jtag_vclk pcie_ep_refclk}
+set fpga_diff_has_gbus_clk [expr {[llength [get_clocks -quiet GBUS_HOST_CLK]] > 0}]
+if {$fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS"} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
-} else {
-    lappend fpga_diff_async_clock_names pcie_ep_refclk
 }
 foreach fpga_diff_clock $fpga_diff_async_clock_names {
     set fpga_diff_clks [get_clocks -quiet -include_generated_clocks $fpga_diff_clock]
@@ -124,8 +127,97 @@ foreach fpga_diff_clock $fpga_diff_async_clock_names {
         lappend fpga_diff_async_groups -group $fpga_diff_clks
     }
 }
+# Keep ddr_ref_clk and GBus MMCM clocks (clk_out1_gbus_clk_wiz / GBUS_HOST_CLK)
+# in one combined group so generated clocks never appear in two async groups.
+set fpga_diff_ddr_gbus_clocks [lsort -unique [concat \
+    [get_clocks -quiet -include_generated_clocks ddr_ref_clk] \
+    [get_clocks -quiet -include_generated_clocks GBUS_HOST_CLK]]]
+if {[llength $fpga_diff_ddr_gbus_clocks]} {
+    lappend fpga_diff_async_groups -group $fpga_diff_ddr_gbus_clocks
+}
 if {[llength $fpga_diff_async_groups] >= 4} {
     set_clock_groups -asynchronous {*}$fpga_diff_async_groups
+}
+
+proc fpga_diff_collect_seq_cells {patterns} {
+    set cells {}
+    foreach pat $patterns {
+        foreach cell [get_cells -hier -quiet -filter "IS_SEQUENTIAL && NAME =~ $pat"] {
+            if {$cell ni $cells} {
+                lappend cells $cell
+            }
+        }
+    }
+    return $cells
+}
+
+proc fpga_diff_min_clock_period {label cells} {
+    set clks [get_clocks -quiet -of_objects \
+        [get_pins -quiet -of_objects $cells -filter {IS_CLOCK}]]
+    if {![llength $clks]} {
+        error "no clock found on $label registers"
+    }
+    set min_period ""
+    foreach clk_obj $clks {
+        set period [get_property PERIOD $clk_obj]
+        if {$min_period eq "" || $period < $min_period} {
+            set min_period $period
+        }
+    }
+    return $min_period
+}
+
+proc fpga_diff_constrain_gray_bus_skew {label dst_patterns expected_width} {
+    set dst_cells [fpga_diff_collect_seq_cells $dst_patterns]
+    if {[llength $dst_cells] != $expected_width} {
+        error [format "expected %d Gray sync registers for %s, got %d" \
+            $expected_width $label [llength $dst_cells]]
+    }
+    set d_pins [get_pins -quiet -of_objects $dst_cells -filter {REF_PIN_NAME == D}]
+    set src_cells {}
+    foreach cell [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $d_pins] {
+        if {[get_property IS_SEQUENTIAL $cell] && $cell ni $src_cells} {
+            lappend src_cells $cell
+        }
+    }
+    if {[llength $src_cells] != $expected_width} {
+        error [format "expected %d Gray launch registers for %s, got %d" \
+            $expected_width $label [llength $src_cells]]
+    }
+    set launch_period [fpga_diff_min_clock_period "$label launch" $src_cells]
+    set capture_period [fpga_diff_min_clock_period "$label capture" $dst_cells]
+    set skew_bound [expr {$launch_period < $capture_period ? $launch_period : $capture_period}]
+    set_bus_skew -from $src_cells -to $dst_cells $skew_bound
+    puts [format "INFO: constrained %s Gray bus skew <= %.3f ns (src=%d dst=%d)" \
+        $label $skew_bound [llength $src_cells] [llength $dst_cells]]
+    return [list $src_cells $dst_cells]
+}
+
+if {$fpga_diff_hostif eq "GBUS"} {
+    set fpga_diff_owns_gbus_axilite_cdc [expr {
+        [llength [get_cells -hier -quiet -filter {
+            IS_SEQUENTIAL &&
+            (NAME =~ */core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc/* ||
+             NAME =~ */core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc_UVin_* ||
+             NAME =~ */core_def/U_GBUS_HOST_UVin_difftest_cfg_axilite_cdc*)
+        }]] > 0
+    }]
+    if {$fpga_diff_owns_gbus_axilite_cdc} {
+        foreach fifo_name {u_write_req u_write_resp u_read_req u_read_resp} {
+            foreach {dir dst_name} {
+                {wgray->wgray_rsync1} wgray_rsync1
+                {rgray->rgray_wsync1} rgray_wsync1
+            } {
+                fpga_diff_constrain_gray_bus_skew \
+                    "U_GBUS_HOST/difftest_cfg_axilite_cdc/${fifo_name} ${dir}" [list \
+                    "*/core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc/${fifo_name}/${dst_name}_reg*" \
+                    "*/core_def/U_GBUS_HOST/*difftest_cfg_axilite_cdc*${fifo_name}*${dst_name}_reg*" \
+                    "*/core_def/U_GBUS_HOST_UVin_difftest_cfg_axilite_cdc*${fifo_name}*${dst_name}_reg*"] 3
+            }
+        }
+    } else {
+        puts "INFO: skipping GBus AXI-Lite CDC Gray bus-skew constraints on this partition"
+    }
 }
 
 # The XDMA IP creates a 1 MHz pre-PERST clock on this BUFG_GT. It is an

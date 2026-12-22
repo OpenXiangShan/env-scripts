@@ -86,7 +86,9 @@ if {$uvhs_hostif eq "XDMA"} {
     # HostEndpoint and DifftestMemCtrl already cross into difftest_pcie_clock
     # (gbus_host_clk) internally.
     set uvhs_gbus_host_path_names {\
+        core_def/u_gbus_clk_wiz \
         core_def/U_GBUS_HOST/U_GBUS_CONFIG_BRIDGE \
+        core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc \
         core_def/U_GBUS_HOST/U_GBUS_GENERALBD \
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS \
         core_def/U_GBUS_HOST/U_GBUS_C2H_DMA \
@@ -286,6 +288,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         puts "INFO: constrain syscnt time bus to direct b0.f2-b0.f0 route"
     }
 }
+set fpga_diff_flash_fpga f0
 unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
     uvhs_bound_ddr_connector uvhs_f0_cells uvhs_memory_root_names \
     uvhs_memory_root_cells uvhs_memory_path_names uvhs_memory_path_cells \

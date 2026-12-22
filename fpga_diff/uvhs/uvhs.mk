@@ -28,6 +28,9 @@ UVHS_RUNTIME_PID_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.pid
 UVHS_RUNTIME_READY_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.ready
 UVHS_RUNTIME_LOG := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.log
 UVHS_RUNTIME_TIMEOUT ?= 600
+# Select the Flash generalBus endpoint when a second host generalBus exists on F2.
+UVHS_FLASH_FPGA ?= $(if $(filter GBUS,$(DIFFTEST_HOSTIF)),f0,)
+UVHS_FLASH_INSTANCE ?=
 # Derive clk8_p from the sign-off clk5_p runtime frequency.
 UVHS_TMCLK_CPU_RATIO ?= 50
 
@@ -47,6 +50,8 @@ UVHS_TOOL_ENV = \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
+	UVHS_FLASH_FPGA="$(UVHS_FLASH_FPGA)" \
+	UVHS_FLASH_INSTANCE="$(UVHS_FLASH_INSTANCE)" \
 	UVSHELL_EXEC_NAME="$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh"
 
 UVHS_FLOW_ENV = \
@@ -118,7 +123,8 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
 
 uvhs_project: uvhs_prepare
-	bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
+	DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
 
