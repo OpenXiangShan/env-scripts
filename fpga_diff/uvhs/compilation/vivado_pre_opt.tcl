@@ -174,21 +174,18 @@ if {[llength $fpga_diff_async_groups] >= 4} {
 # Constrain intra-FPGA CDC bus skews across the async-LLC partitions.
 # In Vivado, set_bus_skew remains enforced alongside set_clock_groups
 # -asynchronous, whereas set_max_delay -datapath_only is overridden.
-set fpga_diff_owns_difftest_mem [expr {
-    [llength [get_cells -hier -quiet -filter {
-        IS_SEQUENTIAL &&
-        (NAME =~ */U_CPU_TOP/u_XSTop/difftest_memCtrl/* ||
-         NAME =~ */U_CPU_TOP/u_XSTop/difftest_cfg/*)
-    }]] > 0
-}]
-set fpga_diff_owns_timer_async [expr {
-    [llength [get_cells -hier -quiet -filter {
-        IS_SEQUENTIAL &&
-        (NAME =~ */U_CPU_TOP/u_XSTop/soc/nocMisc/timer/* ||
-         NAME =~ */U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt/* ||
-         NAME =~ */U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt_UVin_*)
-    }]] > 0
-}]
+proc fpga_diff_uvin_patterns {prefix {suffix *}} {
+    return [list "${prefix}/${suffix}" "${prefix}_UVin_${suffix}"]
+}
+
+proc fpga_diff_nested_uvin_roots {base parent child {suffix ""}} {
+    return [list \
+        "${base}/${parent}/${child}/${suffix}" \
+        "${base}/${parent}/${child}_UVin_${suffix}" \
+        "${base}/${parent}_UVin_${child}/${suffix}" \
+        "${base}/${parent}_UVin_${child}_UVin_${suffix}"]
+}
+
 proc fpga_diff_collect_seq_cells {patterns} {
     set cells {}
     foreach pat $patterns {
@@ -200,6 +197,42 @@ proc fpga_diff_collect_seq_cells {patterns} {
     }
     return $cells
 }
+
+# Detect ownership per functional block so moving non-H2C difftest_memCtrl to
+# F0 enforces fail-closed constraints strictly on the FPGA owning each block.
+set fpga_diff_xstop_pfx "*/U_CPU_TOP/u_XSTop"
+set fpga_diff_h2c_fifo_roots \
+    [fpga_diff_nested_uvin_roots "${fpga_diff_xstop_pfx}/difftest_memCtrl" h2c fifo]
+set fpga_diff_c2h_fifo_roots \
+    [fpga_diff_nested_uvin_roots "${fpga_diff_xstop_pfx}/difftest_host" diff2axis fifo]
+
+set fpga_diff_owns_core_tile [expr {
+    [llength [fpga_diff_collect_seq_cells [concat \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/core_with_l2*"] \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/downstreamCHI_chi_async_source_*"]]]] > 0
+}]
+set fpga_diff_owns_difftest_cfg [expr {
+    [llength [fpga_diff_collect_seq_cells [concat \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_cfg"] \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_commandCDC"]]]] > 0
+}]
+set fpga_diff_owns_h2c_fifo [expr {
+    [llength [fpga_diff_collect_seq_cells [concat \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/difftest_memCtrl/h2c"] \
+        [fpga_diff_nested_uvin_roots "${fpga_diff_xstop_pfx}/difftest_memCtrl" h2c fifo *]]]] > 0
+}]
+set fpga_diff_owns_c2h_fifo [expr {
+    [llength [fpga_diff_collect_seq_cells \
+        [fpga_diff_nested_uvin_roots "${fpga_diff_xstop_pfx}/difftest_host" diff2axis fifo *]]] > 0
+}]
+set fpga_diff_owns_timer_async [expr {
+    [llength [fpga_diff_collect_seq_cells [concat \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/nocMisc/timer"] \
+        [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/nocMisc/syscnt"]]]] > 0
+}]
+puts [format "INFO: async-LLC CDC ownership on this FPGA: core=%d cfg=%d h2c=%d c2h=%d timer=%d" \
+    $fpga_diff_owns_core_tile $fpga_diff_owns_difftest_cfg \
+    $fpga_diff_owns_h2c_fifo $fpga_diff_owns_c2h_fifo $fpga_diff_owns_timer_async]
 
 proc fpga_diff_min_clock_period {label cells} {
     set clks [get_clocks -quiet -of_objects \
@@ -355,17 +388,17 @@ proc fpga_diff_constrain_rocket_async_queue {label src_roots dst_roots expected_
 }
 
 if {$fpga_diff_has_llc_clk} {
-    if {$fpga_diff_owns_difftest_mem} {
+    if {$fpga_diff_owns_difftest_cfg} {
         # StableUIntCDC bundled-data skew relative to its request toggle.
         foreach {inst dst_clk} {
             difftest_commandCDC LLC_CLK_IN
             difftest_statusCDC  CPU_CLK_IN
         } {
-            set pfx "*/U_CPU_TOP/u_XSTop/${inst}"
-            set s_val [fpga_diff_collect_seq_cells [list "${pfx}/sourceValue_reg*" "${pfx}_UVin_sourceValue_reg*"]]
-            set s_req [fpga_diff_collect_seq_cells [list "${pfx}/request_reg*" "${pfx}_UVin_request_reg*"]]
-            set d_val [fpga_diff_collect_seq_cells [list "${pfx}/destValue_reg*" "${pfx}_UVin_destValue_reg*"]]
-            set d_req [fpga_diff_collect_seq_cells [list "${pfx}/reqSync_0_reg*" "${pfx}_UVin_reqSync_0_reg*"]]
+            set pfx "${fpga_diff_xstop_pfx}/${inst}"
+            set s_val [fpga_diff_collect_seq_cells [fpga_diff_uvin_patterns $pfx sourceValue_reg*]]
+            set s_req [fpga_diff_collect_seq_cells [fpga_diff_uvin_patterns $pfx request_reg*]]
+            set d_val [fpga_diff_collect_seq_cells [fpga_diff_uvin_patterns $pfx destValue_reg*]]
+            set d_req [fpga_diff_collect_seq_cells [fpga_diff_uvin_patterns $pfx reqSync_0_reg*]]
             if {![llength $s_val] || ![llength $s_req] || ![llength $d_val] || ![llength $d_req]} {
                 error "missing StableUIntCDC endpoints for $inst"
             }
@@ -373,33 +406,41 @@ if {$fpga_diff_has_llc_clk} {
             set_bus_skew -from [concat $s_val $s_req] -to [concat $d_val $d_req] $period
             puts [format "INFO: constrained %s bus skew <= %.3f ns" $inst $period]
         }
+    } else {
+        puts "INFO: skipping StableUIntCDC bus-skew constraints on this partition"
+    }
 
+    if {$fpga_diff_owns_h2c_fifo} {
         # 6-bit Gray pointers and async-read payload of Host-to-LLC H2C AsyncClockFIFO.
-        fpga_diff_constrain_async_clock_fifo "difftest_memCtrl/h2c/fifo" [list \
-            "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/*h2c*fifo/" \
-            "*/U_CPU_TOP/u_XSTop/difftest_memCtrl/*h2c*fifo_UVin_"] 6
+        fpga_diff_constrain_async_clock_fifo "difftest_memCtrl/h2c/fifo" \
+            $fpga_diff_h2c_fifo_roots 6
+    } else {
+        puts "INFO: skipping H2C AsyncClockFIFO bus-skew constraints on this partition"
+    }
 
+    if {$fpga_diff_owns_c2h_fifo} {
         # 5-bit Gray pointers and async-read payload of CPU-to-Host C2H AsyncClockFIFO.
-        fpga_diff_constrain_async_clock_fifo "difftest_host/diff2axis/fifo" [list \
-            "*/U_CPU_TOP/u_XSTop/difftest_host/*diff2axis*fifo/" \
-            "*/U_CPU_TOP/u_XSTop/difftest_host/*diff2axis*fifo_UVin_"] 5
+        fpga_diff_constrain_async_clock_fifo "difftest_host/diff2axis/fifo" \
+            $fpga_diff_c2h_fifo_roots 5
+    } else {
+        puts "INFO: skipping C2H AsyncClockFIFO bus-skew constraints on this partition"
+    }
 
+    if {$fpga_diff_owns_core_tile} {
         # 4-bit Gray credit pointers of rtc_clk_en_cdc.
         foreach {label dst_name} {
             {rtc_gate_enable_sync src_cred_gray->src_cred_gray_sync_0} src_cred_gray_sync_0
             {rtc_gate_enable_sync dst_cred_gray->dst_cred_gray_sync_0} dst_cred_gray_sync_0
         } {
-            fpga_diff_constrain_gray_bus_skew $label [list \
-                "*/core_def/rtc_gate_enable_sync/${dst_name}_reg*" \
-                "*/core_def/rtc_gate_enable_sync_UVin_${dst_name}_reg*"] 4
+            fpga_diff_constrain_gray_bus_skew $label \
+                [fpga_diff_uvin_patterns "*/core_def/rtc_gate_enable_sync" "${dst_name}_reg*"] 4
         }
 
         # Every CHI AsyncBridge queue colocated on F2 (Gray pointers + flit payloads).
         foreach side {source sink} {
             set tiles($side) {}
-            foreach cell [fpga_diff_collect_seq_cells [list \
-                "*/U_CPU_TOP/u_XSTop/soc/downstreamCHI_chi_async_${side}_*/*" \
-                "*/U_CPU_TOP/u_XSTop/soc/downstreamCHI_chi_async_${side}_*_UVin_*"]] {
+            foreach cell [fpga_diff_collect_seq_cells \
+                [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/downstreamCHI_chi_async_${side}_*"]] {
                 if {[regexp "/downstreamCHI_chi_async_${side}_(\[0-9\]+)(?:/|_UVin_)" $cell -> idx] &&
                     $idx ni $tiles($side)} {
                     lappend tiles($side) $idx
@@ -411,8 +452,8 @@ if {$fpga_diff_has_llc_clk} {
             error "mismatched or missing CHI async bridge tiles on F2 (sources={$tiles(source)} sinks={$tiles(sink)})"
         }
         foreach tile_idx $tiles(source) {
-            set chi_src_pfx "*/U_CPU_TOP/u_XSTop/soc/downstreamCHI_chi_async_source_${tile_idx}"
-            set chi_snk_pfx "*/U_CPU_TOP/u_XSTop/soc/downstreamCHI_chi_async_sink_${tile_idx}"
+            set chi_src_pfx "${fpga_diff_xstop_pfx}/soc/downstreamCHI_chi_async_source_${tile_idx}"
+            set chi_snk_pfx "${fpga_diff_xstop_pfx}/soc/downstreamCHI_chi_async_sink_${tile_idx}"
             foreach {q_name src_side src_tag dst_side dst_tag has_payload is_req} {
                 txreq_flit  src asyncQSource_txreq_flit     snk asyncQSink_txreq_flit     1 1
                 txrsp_flit  src asyncQSource_txrsp_flit     snk asyncQSink_txrsp_flit     1 1
@@ -438,18 +479,18 @@ if {$fpga_diff_has_llc_clk} {
 
         # Colocated LLC->core CLINT time AsyncQueue on F2.
         fpga_diff_constrain_rocket_async_queue "soc/clint_time" \
-            [list "*/U_CPU_TOP/u_XSTop/soc/clint_time_source/" "*/U_CPU_TOP/u_XSTop/soc/clint_time_source_UVin_"] \
-            [list "*/U_CPU_TOP/u_XSTop/soc/time_sink/" "*/U_CPU_TOP/u_XSTop/soc/time_sink_UVin_"] \
+            [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/clint_time_source" ""] \
+            [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/time_sink" ""] \
             4 1 1
     } else {
-        puts "INFO: skipping F2 DiffTest/CHI/CLINT bus-skew constraints on this partition"
+        puts "INFO: skipping F2 RTC/CHI/CLINT bus-skew constraints on this partition"
     }
 
     if {$fpga_diff_owns_timer_async} {
         # Colocated RTC->LLC TIMER AsyncQueue on F0.
         fpga_diff_constrain_rocket_async_queue "nocMisc/timer_time" \
-            [list "*/U_CPU_TOP/u_XSTop/soc/nocMisc/timer_time_source/" "*/U_CPU_TOP/u_XSTop/soc/nocMisc/timer_time_source_UVin_"] \
-            [list "*/U_CPU_TOP/u_XSTop/soc/nocMisc/timer_time_sink/" "*/U_CPU_TOP/u_XSTop/soc/nocMisc/timer_time_sink_UVin_"] \
+            [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/nocMisc/timer_time_source" ""] \
+            [fpga_diff_uvin_patterns "${fpga_diff_xstop_pfx}/soc/nocMisc/timer_time_sink" ""] \
             4 1 1
     } else {
         puts "INFO: skipping F0 TIMER bus-skew constraints on this partition"

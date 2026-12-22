@@ -47,6 +47,16 @@ proc uvhs_existing_cells {names} {
     }
     return $cells
 }
+proc uvhs_direct_child_cells {prefix {pattern *} {extra_args {}}} {
+    set cells {}
+    foreach cand [get_cells -quiet "${prefix}${pattern}" {*}$extra_args] {
+        set rel [string range $cand [string length $prefix] end]
+        if {$rel ne "" && [string first / $rel] == -1} {
+            lappend cells $cand
+        }
+    }
+    return [lsort -unique $cells]
+}
 set uvhs_nocmisc_path core_def/U_CPU_TOP/u_XSTop/soc/nocMisc
 set uvhs_nocmisc_f0_anchors {
     xbar_1
@@ -83,14 +93,25 @@ set uvhs_host_path_names {
     core_def/U_CPU_TOP/u_XSTop/endpoint
     core_def/U_CPU_TOP/u_XSTop/difftest_cfg
     core_def/U_CPU_TOP/u_XSTop/difftest_host
-    core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
     core_def/U_CPU_TOP/u_XSTop/soc/time_sink
 }
+set uvhs_async_memctrl_on_f0 [expr {
+    $uvhs_async_llc &&
+    [uvhs::env_or_default UVHS_ASYNC_MEMCTRL_ON_F0 1] eq "1"
+}]
 if {$uvhs_async_llc} {
     lappend uvhs_host_path_names \
-        core_def/U_CPU_TOP/u_XSTop/soc/clint_time_source \
-        core_def/U_CPU_TOP/u_XSTop/difftest_commandCDC \
-        core_def/U_CPU_TOP/u_XSTop/difftest_statusCDC
+        core_def/U_CPU_TOP/u_XSTop/soc/clint_time_source
+    if {$uvhs_async_memctrl_on_f0} {
+        lappend uvhs_host_path_names \
+            core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl/h2c
+    } else {
+        lappend uvhs_host_path_names \
+            core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
+    }
+} else {
+    lappend uvhs_host_path_names \
+        core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
 }
 if {$uvhs_hostif eq "XDMA"} {
     lappend uvhs_host_path_names core_def/xdma_ep_i
@@ -113,18 +134,8 @@ if {$uvhs_hostif eq "XDMA"} {
 set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/u_XSTop}]
 if {[llength $uvhs_xiangshan_cell] == 1} {
     set uvhs_nocmisc_prefix ${uvhs_nocmisc_path}/
-    set uvhs_nocmisc_direct_cells {}
-    foreach uvhs_nocmisc_cell \
-            [get_cells -quiet ${uvhs_nocmisc_prefix}* -filter !is_leaf] {
-        set uvhs_nocmisc_relative [string range $uvhs_nocmisc_cell \
-            [string length $uvhs_nocmisc_prefix] end]
-        if {$uvhs_nocmisc_relative ne "" &&
-                [string first / $uvhs_nocmisc_relative] == -1} {
-            lappend uvhs_nocmisc_direct_cells $uvhs_nocmisc_cell
-        }
-    }
     set uvhs_nocmisc_direct_cells \
-        [lsort -unique $uvhs_nocmisc_direct_cells]
+        [uvhs_direct_child_cells $uvhs_nocmisc_prefix * {-filter !is_leaf}]
     if {![llength $uvhs_nocmisc_direct_cells]} {
         if {$uvhs_hostif eq "GBUS"} {
             puts "WARNING: no direct nocMisc children found; skip nocMisc sub-partition"
@@ -212,14 +223,8 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
             sources downstreamCHI_chi_async_source_* host
             sinks   downstreamCHI_chi_async_sink_*   host
         } {
-            set uvhs_group_cells {}
-            foreach uvhs_cand [get_cells -quiet ${uvhs_soc_prefix}${uvhs_group_pattern} -filter !is_leaf] {
-                set uvhs_rel [string range $uvhs_cand [string length $uvhs_soc_prefix] end]
-                if {$uvhs_rel ne "" && [string first / $uvhs_rel] == -1} {
-                    lappend uvhs_group_cells $uvhs_cand
-                }
-            }
-            set uvhs_group_cells [lsort -unique $uvhs_group_cells]
+            set uvhs_group_cells \
+                [uvhs_direct_child_cells $uvhs_soc_prefix $uvhs_group_pattern {-filter !is_leaf}]
             if {![llength $uvhs_group_cells]} {
                 error "expected at least one cell matching ${uvhs_soc_prefix}${uvhs_group_pattern}"
             }
@@ -253,6 +258,17 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
             }
             set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_cdc_cells]
         }
+        foreach uvhs_stable_cdc {difftest_commandCDC difftest_statusCDC} {
+            set uvhs_stable_cells [get_cells -quiet core_def/U_CPU_TOP/u_XSTop/${uvhs_stable_cdc}]
+            if {![llength $uvhs_stable_cells]} {
+                set uvhs_stable_cells [get_cells -quiet core_def/U_CPU_TOP/u_XSTop/${uvhs_stable_cdc}_UVin_*]
+            }
+            if {![llength $uvhs_stable_cells]} {
+                error "expected ${uvhs_stable_cdc} cells on b0.f2"
+            }
+            set uvhs_host_path_cells [concat $uvhs_host_path_cells $uvhs_stable_cells]
+        }
+        unset uvhs_stable_cdc uvhs_stable_cells
 
         # Anchor the whole slow SoC hierarchy, including direct logic between
         # its children, so the partitioner cannot route local paths via F2.
@@ -277,9 +293,27 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
             }
         }
         set uvhs_config_path_cells [concat $uvhs_config_path_cells $uvhs_sync_cells]
+        if {$uvhs_async_memctrl_on_f0} {
+            # Move difftest_memCtrl LLC-domain logic (everything except h2c) to
+            # b0.f0 so the 256-bit LLC->memCtrl->DDR4 AXI path stays local to F0,
+            # while difftest_memCtrl/h2c stays on F2 with the high-speed host clock.
+            set uvhs_memctrl_f0_cells {}
+            foreach uvhs_mc_cell \
+                    [uvhs_direct_child_cells core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl/] {
+                if {[file tail $uvhs_mc_cell] ne "h2c"} {
+                    lappend uvhs_memctrl_f0_cells $uvhs_mc_cell
+                }
+            }
+            if {![llength $uvhs_memctrl_f0_cells]} {
+                error "expected non-h2c direct cells below difftest_memCtrl for b0.f0 placement"
+            }
+            set uvhs_memory_path_cells [concat $uvhs_memory_path_cells $uvhs_memctrl_f0_cells]
+            puts "INFO: moved [llength $uvhs_memctrl_f0_cells] non-h2c difftest_memCtrl cells to b0.f0 (keeping difftest_memCtrl/h2c on b0.f2)"
+            unset uvhs_memctrl_f0_cells uvhs_mc_cell
+        }
         unset domain uvhs_reset_cells uvhs_soc_prefix uvhs_tile_counts \
             uvhs_group_key uvhs_group_pattern uvhs_group_target uvhs_group_cells \
-            uvhs_cand uvhs_rel uvhs_core_count uvhs_count uvhs_cdc_inst \
+            uvhs_cand uvhs_core_count uvhs_count uvhs_cdc_inst \
             uvhs_cdc_cells uvhs_sync_cells
     } else {
         set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
@@ -416,5 +450,5 @@ unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
     uvhs_nocmisc_f2_cells uvhs_nocmisc_f2_names uvhs_nocmisc_cell \
     uvhs_nocmisc_relative uvhs_nocmisc_name \
     uvhs_xiangshan_cell uvhs_clock_enable_net uvhs_syscnt_path \
-    uvhs_syscnt_time_nets uvhs_async_llc uvhs_nocmisc_root \
+    uvhs_syscnt_time_nets uvhs_async_llc uvhs_async_memctrl_on_f0 uvhs_nocmisc_root \
     uvhs_llc_clock_enable_net uvhs_llc_clock_enable_pin
