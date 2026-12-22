@@ -7,66 +7,33 @@ set_working_space hw.dat
 
 set fpga_diff_async_llc_file [file join hw.dat fpga_diff_async_llc]
 set fpga_diff_ratio_file [file join hw.dat fpga_diff_tmclk_ratio]
+set fpga_diff_probe_file [file join hw.dat fpga_diff_probe_enabled]
 
 # Trust only the frontend metadata stamps saved inside hw.dat with the
 # synthesized netlist; do not fall back to mutable rtl/filelist.f, which a
 # standalone uvhs_project invocation can regenerate independently of hw.dat.
-if {![file isfile $fpga_diff_async_llc_file]} {
-    error "missing frontend metadata stamp $fpga_diff_async_llc_file; rerun uvhs_frontend"
-}
-set fpga_diff_async_llc_fp [open $fpga_diff_async_llc_file r]
-set fpga_diff_frontend_async_llc [string trim [read $fpga_diff_async_llc_fp]]
-close $fpga_diff_async_llc_fp
-if {$fpga_diff_frontend_async_llc ni {0 1}} {
-    error "recorded frontend UVHS_KMH_ASYNC_LLC must be 0 or 1, got '$fpga_diff_frontend_async_llc'"
+if {[info exists ::env(UVHS_PROBE_ENABLED)]} {
+    set fpga_diff_backend_env_probe [string trim $::env(UVHS_PROBE_ENABLED)]
+} elseif {[string trim [uvhs::env_or_default UVHS_PROBE_TCL ""]] ne ""} {
+    set fpga_diff_backend_env_probe "1"
+} else {
+    set fpga_diff_backend_env_probe ""
 }
 
-if {![file isfile $fpga_diff_ratio_file]} {
-    error "missing frontend metadata stamp $fpga_diff_ratio_file; rerun uvhs_frontend"
-}
-set fpga_diff_ratio_fp [open $fpga_diff_ratio_file r]
-set fpga_diff_frontend_ratio [string trim [read $fpga_diff_ratio_fp]]
-close $fpga_diff_ratio_fp
-if {![regexp {^[1-9][0-9]*$} $fpga_diff_frontend_ratio] || $fpga_diff_frontend_ratio > 2147483647} {
-    error "recorded frontend UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got '$fpga_diff_frontend_ratio'"
-}
+set fpga_diff_async_llc [uvhs::resolve_frontend_stamp \
+    $fpga_diff_async_llc_file UVHS_KMH_ASYNC_LLC uvhs::validate_flag \
+    [uvhs::env_or_default UVHS_KMH_ASYNC_LLC ""]]
+set fpga_diff_tmclk_ratio [uvhs::resolve_frontend_stamp \
+    $fpga_diff_ratio_file UVHS_TMCLK_CPU_RATIO uvhs::validate_positive_int32 \
+    [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO ""]]
+set fpga_diff_probe_enabled [uvhs::resolve_frontend_stamp \
+    $fpga_diff_probe_file UVHS_PROBE_ENABLED uvhs::validate_flag \
+    $fpga_diff_backend_env_probe]
 
-set fpga_diff_backend_env_async_llc [uvhs::env_or_default UVHS_KMH_ASYNC_LLC ""]
-if {$fpga_diff_backend_env_async_llc ne "" &&
-    $fpga_diff_backend_env_async_llc ni {0 1}} {
-    error "UVHS_KMH_ASYNC_LLC must be 0 or 1, got '$fpga_diff_backend_env_async_llc'"
-}
-if {$fpga_diff_backend_env_async_llc ne "" &&
-    $fpga_diff_backend_env_async_llc ne $fpga_diff_frontend_async_llc} {
-    error [format \
-        "backend UVHS_KMH_ASYNC_LLC=%s does not match frontend mode %s recorded in %s" \
-        $fpga_diff_backend_env_async_llc $fpga_diff_frontend_async_llc \
-        $fpga_diff_async_llc_file]
-}
-
-set fpga_diff_backend_env_ratio [uvhs::env_or_default UVHS_TMCLK_CPU_RATIO ""]
-if {$fpga_diff_backend_env_ratio ne "" &&
-    (![regexp {^[1-9][0-9]*$} $fpga_diff_backend_env_ratio] || $fpga_diff_backend_env_ratio > 2147483647)} {
-    error "UVHS_TMCLK_CPU_RATIO must be an integer in \[1, 2147483647\], got '$fpga_diff_backend_env_ratio'"
-}
-if {$fpga_diff_backend_env_ratio ne "" &&
-    $fpga_diff_backend_env_ratio ne $fpga_diff_frontend_ratio} {
-    error [format \
-        "backend UVHS_TMCLK_CPU_RATIO=%s does not match frontend ratio %s recorded in %s" \
-        $fpga_diff_backend_env_ratio $fpga_diff_frontend_ratio \
-        $fpga_diff_ratio_file]
-}
-
-set fpga_diff_async_llc $fpga_diff_frontend_async_llc
-set fpga_diff_tmclk_ratio $fpga_diff_frontend_ratio
 if {$fpga_diff_async_llc eq "1" &&
     [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] ne "XDMA"} {
     error "UVHS_KMH_ASYNC_LLC=1 requires DIFFTEST_HOSTIF=XDMA"
 }
-set ::env(UVHS_KMH_ASYNC_LLC) $fpga_diff_async_llc
-set ::env(UVHS_TMCLK_CPU_RATIO) $fpga_diff_tmclk_ratio
-puts "INFO: using frontend/backend UVHS_KMH_ASYNC_LLC=$fpga_diff_async_llc (from $fpga_diff_async_llc_file)"
-puts "INFO: using frontend/backend UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio (from $fpga_diff_ratio_file)"
 
 set_parallel_option -max_threads 4 -max_processes 8 -label fpga
 
@@ -298,13 +265,8 @@ compile_fpga -parallel_option fpga -runOnly -explore
 report_path -max_path 100
 report_system_performance
 commit_runtime_data
-set fpga_diff_async_llc_fp [open $fpga_diff_async_llc_file w]
-puts $fpga_diff_async_llc_fp $fpga_diff_async_llc
-close $fpga_diff_async_llc_fp
-puts "INFO: recorded build UVHS_KMH_ASYNC_LLC=$fpga_diff_async_llc in $fpga_diff_async_llc_file"
-set fpga_diff_ratio_fp [open $fpga_diff_ratio_file w]
-puts $fpga_diff_ratio_fp $fpga_diff_tmclk_ratio
-close $fpga_diff_ratio_fp
-puts "INFO: recorded build UVHS_TMCLK_CPU_RATIO=$fpga_diff_tmclk_ratio in $fpga_diff_ratio_file"
+uvhs::write_stamp $fpga_diff_async_llc_file "build UVHS_KMH_ASYNC_LLC" $fpga_diff_async_llc
+uvhs::write_stamp $fpga_diff_ratio_file "build UVHS_TMCLK_CPU_RATIO" $fpga_diff_tmclk_ratio
+uvhs::write_stamp $fpga_diff_probe_file "build UVHS_PROBE_ENABLED" $fpga_diff_probe_enabled
 puts "UVHS_BACKEND_SUCCESS"
 exit
