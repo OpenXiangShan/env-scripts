@@ -15,6 +15,9 @@
 
 module SimTop_wrapper(
   input           inter_soc_clk,
+`ifdef UVHS_ASYNC_SOC
+  input           soc_async_clock,
+`endif
   input           sys_rstn_i,
   input           tmclk,
 
@@ -294,6 +297,9 @@ assign dma_core_rlast   = 1'b0;
 `else
   .clock                         (inter_soc_clk),
   .reset                         (~sys_rstn_i),
+`endif
+`ifdef UVHS_ASYNC_SOC
+  .io_soc_async_clock            (soc_async_clock),
 `endif
 
   .nmi_0_0                       (nmi_0_0),

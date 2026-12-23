@@ -5,9 +5,17 @@ UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
 DDR_ECC ?= 1
-# KMH is the XiangShan target; keep the larger CPU profile enabled by default.
-UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl)
+# KMH is the XiangShan target and keeps probe_kmh.tcl enabled by default.
+# Non-KMH DUTs (e.g. NutShell, BOOM, NanHu) default to a single-FPGA b0.f2
+# topology with user DDR on b0.F2_FMC3 (the slot UHD capture otherwise claims),
+# so probes default to empty; set UVHS_PROBE_TCL explicitly to fall DDR back to
+# b0.F0_FMC0 and enable UHD capture.
+UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,)
 UVHS_PROBE_PATH := $(if $(strip $(UVHS_PROBE_TCL)),$(abspath $(UVHS_PROBE_TCL)),)
+# Leave backend probe state empty unless the caller explicitly overrode
+# UVHS_PROBE_TCL, so standalone uvhs_backend adopts the state recorded by
+# uvhs_frontend in hw.dat while still rejecting conflicting overrides.
+UVHS_EXPLICIT_PROBE_ENABLED := $(if $(filter file,$(origin UVHS_PROBE_TCL)),,$(if $(strip $(UVHS_PROBE_TCL)),1,0))
 UVHS_DDR_AXI_WIDTH := $(if $(filter nutshell,$(CPU)),64,256)
 UVHS_WORK_DIR := $(ENV_SCRIPTS_HOME)/$(PRJ_NAME)
 UVHS_FILELIST := $(UVHS_WORK_DIR)/rtl/filelist.f
@@ -17,6 +25,14 @@ UVHS_EXPORT_IP_JOBS := $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
 UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
+UVHS_ASYNC_SOC ?= 0
+# Default CPU_CLK_IN period (ns): 10 ns (100 MHz) for single-FPGA non-KMH DUTs,
+# 20 ns (50 MHz) for async-SoC KMH, and 40 ns (25 MHz) for synchronous KMH.
+UVHS_CPU_CLK_PERIOD ?= $(if $(filter kmh xiangshan,$(CPU)),$(if $(filter 1,$(UVHS_ASYNC_SOC)),20,40),10)
+# Leave backend async-SoC mode empty unless the caller explicitly overrode it,
+# so standalone uvhs_backend adopts the mode recorded by uvhs_frontend while
+# still rejecting an explicit conflicting override.
+UVHS_EXPLICIT_ASYNC_SOC := $(if $(filter file,$(origin UVHS_ASYNC_SOC)),,$(UVHS_ASYNC_SOC))
 
 UVHS_DDR_RTL_INST := fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 UVHS_RUNTIME_LIB_DIR := $(UVHS_WORK_DIR)/.uvhs-runtime-lib
@@ -30,6 +46,10 @@ UVHS_RUNTIME_LOG := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.log
 UVHS_RUNTIME_TIMEOUT ?= 600
 # Derive clk8_p from the sign-off clk5_p runtime frequency.
 UVHS_TMCLK_CPU_RATIO ?= 50
+# Leave backend/runtime ratio empty unless the caller explicitly overrode it,
+# so standalone uvhs_backend and runtime_server.tcl adopt the ratio recorded by
+# uvhs_frontend in hw.dat while still rejecting an explicit conflicting override.
+UVHS_EXPLICIT_TMCLK_CPU_RATIO := $(if $(filter file,$(origin UVHS_TMCLK_CPU_RATIO)),,$(UVHS_TMCLK_CPU_RATIO))
 
 UVHS_ILA_TIMEOUT ?= 60
 UVHS_ILA_DEPTH ?= 1000000
@@ -46,19 +66,22 @@ UVHS_TOOL_ENV = \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
-	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
+	UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
 	UVSHELL_EXEC_NAME="$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh"
 
 UVHS_FLOW_ENV = \
 	$(UVHS_TOOL_ENV) \
 	UVHS_FLOW=1 \
+	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
 	XDMA_LINK_WIDTH="$(XDMA_LINK_WIDTH)" \
 	DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
 	DIFFTEST_HOST_DEFINE="$(DIFFTEST_HOST_DEFINE)" \
 	UVHS_KEEP_FPGAS="$(UVHS_KEEP_FPGAS)" \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
-	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)"
+	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
+	UVHS_ASYNC_SOC="$(UVHS_ASYNC_SOC)" \
+	UVHS_CPU_CLK_PERIOD="$(UVHS_CPU_CLK_PERIOD)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
 	uvhs_frontend uvhs_backend uvhs_clean uvhs_write_bitstream \
@@ -96,6 +119,17 @@ uvhs_preflight: check_project_name
 		for directory in "$(CORE_DIR)" "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
 			[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
 		done; \
+		if [[ "$(UVHS_ASYNC_SOC)" != 0 && "$(UVHS_ASYNC_SOC)" != 1 ]]; then \
+			echo "ERROR: UVHS_ASYNC_SOC must be 0 or 1: $(UVHS_ASYNC_SOC)" >&2; exit 1; \
+		fi; \
+		tmclk_ratio="$(UVHS_TMCLK_CPU_RATIO)"; \
+		if ! [[ "$$tmclk_ratio" =~ ^[1-9][0-9]*$$ ]] || ! (( $${#tmclk_ratio} < 10 || ($${#tmclk_ratio} == 10 && 10#$$tmclk_ratio <= 2147483647) )); then \
+			echo "ERROR: UVHS_TMCLK_CPU_RATIO must be an integer in [1, 2147483647], got $$tmclk_ratio" >&2; exit 1; \
+		fi; \
+		if [[ "$(UVHS_ASYNC_SOC)" == 1 ]]; then \
+			[[ "$(DIFFTEST_HOSTIF)" == XDMA ]] || { echo "ERROR: UVHS_ASYNC_SOC=1 requires DIFFTEST_HOSTIF=XDMA, got $(DIFFTEST_HOSTIF)" >&2; exit 1; }; \
+			[[ "$(NO_DIFF)" != 1 ]] || { echo "ERROR: UVHS_ASYNC_SOC=1 does not support NO_DIFF=1" >&2; exit 1; }; \
+		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
 			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
 		fi'
@@ -118,7 +152,9 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
 
 uvhs_project: uvhs_prepare
-	bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
+	NO_DIFF="$(NO_DIFF)" UVHS_ASYNC_SOC="$(UVHS_ASYNC_SOC)" \
+		UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
+		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
 
@@ -138,6 +174,9 @@ uvhs_bitstream: uvhs
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
+		UVHS_ASYNC_SOC="$(UVHS_EXPLICIT_ASYNC_SOC)" \
+		UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
+		UVHS_PROBE_ENABLED="$(UVHS_EXPLICIT_PROBE_ENABLED)" \
 		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
 		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" |& tee backend_run.log; \
 		grep -Fxq UVHS_BACKEND_SUCCESS backend_run.log'

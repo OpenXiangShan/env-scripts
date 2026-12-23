@@ -23,6 +23,12 @@ module fpga_top_debug
    input                 clk6_n,
    input                 clk5_p, // debug / UART 50MHz (Vivado)
    input                 clk5_n,
+`ifdef UVHS
+`ifdef UVHS_ASYNC_SOC
+   input                 llc_clk_p, // UVHS asynchronous SoC/LLC clock
+   input                 llc_clk_n,
+`endif
+`endif
    input                 rstn_sw6,
    input                 rstn_sw5,
    input                 rstn_sw4,
@@ -177,6 +183,10 @@ wire   dbg_clk_buf;
 assign tmclk_buf = clk8_p;
 assign cqetmclk_buf = clk6_p;
 assign dbg_clk_buf = clk5_p;
+`ifdef UVHS_ASYNC_SOC
+wire   llc_clk_buf;
+assign llc_clk_buf = llc_clk_p;
+`endif
 `else
 wire   tmclk;
 IBUFGDS ibufgds_tmclk_1MHz
@@ -245,7 +255,11 @@ IBUFDS_GTE4 refclk2_ibuf (
 
 `ifdef UVHS
 assign        cpu_clk_src_i = dbg_clk_buf;
+`ifdef UVHS_ASYNC_SOC
+assign        ref_clk_i = llc_clk_buf;
+`else
 assign        ref_clk_i = cpu_clk_src_i;
+`endif
 `else
 // Divide the 200MHz board clock; Vivado derives its clock constraint.
 BUFGCE_DIV #(

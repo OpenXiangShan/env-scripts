@@ -116,15 +116,19 @@ experiments. `UVHS_EXPORT_IP_FORCE=1` regenerates cached Vivado and generalBus
 IP. `uvhs_clean` removes only the selected work directory and refuses to run
 while its runtime session is active.
 
-The default topology keeps the XiangShan CHI/CMN memory path, configuration
+The default KMH topology keeps the XiangShan CHI/LLC memory path, configuration
 bridge, runtime flash interface, syscfg, and boot ROM with user DDR on B0/F0.
 The physical UV_FMCH_FLASH USB-UART remains on B0/F1, while the core, DiffTest
-endpoint, and XDMA host path stay on B0/F2. The timer source/sink CDC boundary
-also stays with the CPU-side path, while the 65-bit `syscnt` time bus and the
-DiffTest clock-enable signal use explicit direct F2-to-F0 routes. This avoids
-per-bit TDM skew on the time value. The remaining logic is partitioned
-automatically. XiangShan uses these path constraints together with high
-partition effort and the `uv_placer_balance_slrs` PnR strategy.
+endpoint, and XDMA host path stay on B0/F2. In synchronous mode, the timer
+source/sink CDC boundary stays with the CPU-side path, while the 65-bit `syscnt`
+time bus and the DiffTest clock-enable signal use explicit direct F2-to-F0 routes.
+In asynchronous-SoC mode (`UVHS_ASYNC_SOC=1`), `syscnt` and the RTC-to-SoC
+`timer_time` AsyncQueue remain on B0/F0 with the SoC/LLC clock domain,
+non-H2C `difftest_memCtrl` moves to B0/F0 (`UVHS_ASYNC_MEMCTRL_ON_F0=1`),
+and B0/F2 runs the high-effort `xs_xsv_balance_5iter` PnR strategy at a 20 ns
+(50 MHz) default `UVHS_CPU_CLK_PERIOD`. Non-KMH DUTs (e.g., NutShell, BOOM,
+NanHu) default to a single-FPGA B0/F2 topology at `UVHS_CPU_CLK_PERIOD=10`
+(100 MHz) with user DDR on `b0.F2_FMC3` and empty `UVHS_PROBE_TCL`.
 
 UVHS drives the AXI UART16550 from `clk6_p` at a fixed 50 MHz. The CPU/SoC
 `clk5_p` frequency comes from the system sign-off result committed in the
@@ -133,11 +137,11 @@ reported frequency. The GBus DiffTest host interface also uses this
 free-running UART/host clock, independent of CPU clock gating. The fixed UART
 clock matches the 50 MHz clock declared by the XiangShan FPGA device tree.
 
-`clk8_p` is then derived at a fixed 50:1 CPU-to-TMCLK
-ratio, so a 14 MHz CPU clock uses approximately 280 kHz TMCLK. The optional
-`UVHS_TMCLK_CPU_RATIO` environment variable is retained only for controlled
-clock-sweep experiments. Update the Linux device-tree `timebase-frequency` to
-the derived TMCLK value before treating Linux timestamps as wall-clock time.
+`clk8_p` is derived from `clk5_p` using `UVHS_TMCLK_CPU_RATIO` (default 50:1).
+In `UVHS_ASYNC_SOC=1` builds, `clk8_p` is clamped to the 100 kHz UVHS PLL floor
+when needed while `rtc_clk_en_cdc` paces gated RTC edges at the exact configured
+ratio. Update the Linux device-tree `timebase-frequency` to the derived TMCLK
+value before treating Linux timestamps as wall-clock time.
 The DDR reference `clk7_p` and the DDR IP user clock are not runtime PLL
 outputs and remain fixed by the selected DDR DCP.
 
@@ -227,18 +231,16 @@ host-trigger signals remain on their free-running host-clock domain, so the host
 trigger remains observable after the CPU clock stops. Its generated
 hierarchy must be checked before it is reused with a different XiangShan RTL
 revision. The braces preserve hierarchy indexes such as `[0]`.
-GBus builds and other CPU builds use the minimal
-`compilation/probe_ila.tcl` profile by default. This keeps the stable host
-trigger without coupling a build to revision-specific CPU internals.
-Set `UVHS_PROBE_TCL` to select a profile or an external file; an override must
-retain the host trigger if host-controlled capture is required. Set it to
-an empty value for a build with no UHD instrumentation. The scripts call
-`probe_net` for sampled signals and `trigger_net` for signals that may
-participate in a trigger condition.
+Non-KMH DUT builds default `UVHS_PROBE_TCL` to empty so `b0.F2_FMC3` remains
+available for single-FPGA DDR placement; set `UVHS_PROBE_TCL` explicitly (for
+example `compilation/probe_ila.tcl`) to enable UHD capture and move DDR back to
+`b0.F0_FMC0`. Any override must retain the host trigger if host-controlled
+capture is required. The scripts call `probe_net` for sampled signals and
+`trigger_net` for signals that may participate in a trigger condition.
 
 ```tcl
 set uvhs_ila_clock_path [string trim {
-    fpga_top_debug.core_def.sys_clk_i
+    fpga_top_debug.core_def.difftest_ref_clk
 }]
 set uvhs_ila_probe_paths {
     fpga_top_debug.core_def.cpu_rstn_io

@@ -4,8 +4,21 @@ set -euo pipefail
 : "${UV_ROOT:?UV_ROOT is not set}"
 : "${UVHS_RUNTIME_LIB_DIR:?UVHS_RUNTIME_LIB_DIR is not set}"
 
+export PATH="$PATH:/sbin:/usr/sbin"
+
 find_library() {
   ldconfig -p | awk -v soname="$1" '$1 == soname && !found { print $NF; found = 1 }'
+}
+
+atomic_link() {
+  local src=$1
+  local dst=$2
+  if [[ -L $dst ]] && [[ $(readlink "$dst" 2>/dev/null || true) == "$src" ]]; then
+    return 0
+  fi
+  local tmp="${dst}.tmp.$$.${RANDOM}"
+  ln -sf "$src" "$tmp"
+  mv -f "$tmp" "$dst"
 }
 
 mkdir -p "$UVHS_RUNTIME_LIB_DIR"
@@ -18,7 +31,7 @@ fi
   echo "ERROR: libffi.so.6 or libffi.so.8 is required by uv_shell_exec" >&2
   exit 1
 }
-ln -sfn "$ffi" "$UVHS_RUNTIME_LIB_DIR/libffi.so.6"
+atomic_link "$ffi" "$UVHS_RUNTIME_LIB_DIR/libffi.so.6"
 
 if ldd "$UV_ROOT/bin/uv_shell_exec" 2>/dev/null | grep -q 'libpcre[.]so[.]1 => not found'; then
   pcre=
@@ -37,7 +50,7 @@ if ldd "$UV_ROOT/bin/uv_shell_exec" 2>/dev/null | grep -q 'libpcre[.]so[.]1 => n
     exit 1
   }
   if [[ $pcre != "$UVHS_RUNTIME_LIB_DIR/libpcre.so.1" ]]; then
-    ln -sfn "$pcre" "$UVHS_RUNTIME_LIB_DIR/libpcre.so.1"
+    atomic_link "$pcre" "$UVHS_RUNTIME_LIB_DIR/libpcre.so.1"
   fi
 fi
 
