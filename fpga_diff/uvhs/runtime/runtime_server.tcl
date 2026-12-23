@@ -337,13 +337,29 @@ proc uvhs_query_clock_frequencies {} {
     return $freqs
 }
 
-proc uvhs_capture_parent_clock {capture_clock global_clocks} {
+proc uvhs_parent_clock_frequency {parent_clock {clock_freqs ""} {db_path ""}} {
+    if {$parent_clock eq "gbus_host_clk"} {
+        set fixed_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
+        if {$fixed_hz <= 0} {
+            error "missing GBUS host clock metadata (fpga_diff_gbus_host_clk_hz) for parent clock '$parent_clock'"
+        }
+        return $fixed_hz
+    }
+    if {$clock_freqs ne "" && [dict exists $clock_freqs $parent_clock]} {
+        return [dict get $clock_freqs $parent_clock]
+    }
+    return [uvhs_query_clock_frequency $parent_clock]
+}
+
+proc uvhs_capture_parent_clock {capture_clock global_clocks {db_path ""}} {
+    set capture_clock [string trim $capture_clock]
     if {$capture_clock eq ""} {
         return ""
     }
     if {$capture_clock in $global_clocks} {
         return $capture_clock
     }
+    set fixed_gbus_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
     # Split hierarchical paths (including UVHS _UVin_ flattened segments) into
     # complete identifiers so substrings like cqetmclk never alias tmclk.
     set normalized [string map {"_UVin_" "/"} $capture_clock]
@@ -360,9 +376,22 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks} {
             clk8_p - RTC_CLK_CTRL - inter_rtc_clk - tmclk - tmclk_buf {
                 set parent clk8_p
             }
-            clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk -
-            gbus_host_clk {
+            clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk {
                 set parent clk6_p
+            }
+            GBUS_HOST_CLK - u_gbus_clk_wiz - clk_out1_gbus_clk_wiz {
+                return "gbus_host_clk"
+            }
+            gbus_host_clk {
+                if {$fixed_gbus_hz > 0} {
+                    return "gbus_host_clk"
+                }
+                set parent clk6_p
+            }
+            difftest_pcie_clock {
+                if {$fixed_gbus_hz > 0} {
+                    return "gbus_host_clk"
+                }
             }
             default {
                 if {[regexp {^(SOC|RTC)_CLK_CTRL_rep[0-9]+$} $token -> kind]} {
@@ -377,13 +406,13 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks} {
     return ""
 }
 
-proc uvhs_gated_clock_frequency {gated_clock {clock_freqs ""}} {
+proc uvhs_gated_clock_frequency {gated_clock {clock_freqs ""} {db_path ""}} {
     if {$clock_freqs eq ""} { set clock_freqs [uvhs_query_clock_frequencies] }
-    set parent_clock [uvhs_capture_parent_clock $gated_clock [dict keys $clock_freqs]]
+    set parent_clock [uvhs_capture_parent_clock $gated_clock [dict keys $clock_freqs] $db_path]
     if {$parent_clock eq ""} {
         error "unresolved parent clock for gated capture clock '$gated_clock'"
     }
-    return [dict get $clock_freqs $parent_clock]
+    return [uvhs_parent_clock_frequency $parent_clock $clock_freqs $db_path]
 }
 
 proc uvhs_query_clock_names {{default_only 0}} {
@@ -577,6 +606,13 @@ proc uvhs_prepare_ila_clock {clock} {
         error "unknown capture clock '$clock'; available clocks: $clock_names"
     }
     set fpga_parent_counts [uvhs_capture_station_parent_counts $clock_names]
+    dict for {fpga inner} $fpga_parent_counts {
+        dict for {parent _} $inner {
+            if {![dict exists $cur_freqs $parent]} {
+                dict set cur_freqs $parent [uvhs_parent_clock_frequency $parent $cur_freqs]
+            }
+        }
+    }
 
     # UVHS allows 102.336 Gbit/s per FPGA. Keep ten percent headroom and sum
     # 512 * freq across every enabled station's actual parent clock per FPGA.
@@ -692,7 +728,8 @@ proc uvhs_prepare_ila_clock {clock} {
         dict for {fpga inner} $fpga_parent_counts {
             set actual_bps 0
             dict for {parent cnt} $inner {
-                incr actual_bps [expr {512 * $cnt * [dict get $result_freqs $parent]}]
+                set actual_freq [uvhs_parent_clock_frequency $parent $result_freqs]
+                incr actual_bps [expr {512 * $cnt * $actual_freq}]
             }
             if {$actual_bps > $bandwidth_limit} {
                 error [format \
