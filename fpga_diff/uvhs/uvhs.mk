@@ -28,8 +28,9 @@ UVHS_RUNTIME_PID_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.pid
 UVHS_RUNTIME_READY_FILE := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.ready
 UVHS_RUNTIME_LOG := $(UVHS_RUNTIME_WORK_DIR)/uv_shell.log
 UVHS_RUNTIME_TIMEOUT ?= 600
-# Select the Flash generalBus endpoint when a second host generalBus exists on F2.
-UVHS_FLASH_FPGA ?= $(if $(filter GBUS,$(DIFFTEST_HOSTIF)),f0,)
+# Leave empty by default so runtime_server.tcl reads hw.dat/fpga_diff_flash_fpga;
+# set explicitly only to override the recorded Flash generalBus endpoint.
+UVHS_FLASH_FPGA ?=
 UVHS_FLASH_INSTANCE ?=
 # Derive clk8_p from the sign-off clk5_p runtime frequency.
 UVHS_TMCLK_CPU_RATIO ?= 50
