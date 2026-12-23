@@ -86,7 +86,9 @@ if {$uvhs_hostif eq "XDMA"} {
     # HostEndpoint and DifftestMemCtrl already cross into difftest_pcie_clock
     # (gbus_host_clk) internally.
     set uvhs_gbus_host_path_names {\
+        core_def/u_gbus_clk_wiz \
         core_def/U_GBUS_HOST/U_GBUS_CONFIG_BRIDGE \
+        core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc \
         core_def/U_GBUS_HOST/U_GBUS_GENERALBD \
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS \
         core_def/U_GBUS_HOST/U_GBUS_C2H_DMA \
@@ -222,6 +224,12 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
     error "expected at most one XiangShan top cell, got [llength $uvhs_xiangshan_cell]"
 } else {
     puts "INFO: skip XiangShan partition constraints for this CPU"
+    set uvhs_config_path_cells [uvhs_existing_cells $uvhs_config_path_names]
+    set uvhs_flash_gbus_cell [get_cells -quiet {core_def/U_UVHS_FLASH_GBUS}]
+    if {[llength $uvhs_flash_gbus_cell] != 1} {
+        error "expected one UVHS Flash generalBus instance, got [llength $uvhs_flash_gbus_cell]"
+    }
+    set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_config_path_cells]
     if {$uvhs_hostif eq "GBUS"} {
         set uvhs_gbus_host_cells {}
         set uvhs_missing_gbus_host_cells {}
@@ -255,7 +263,9 @@ if {$uvhs_bound_ddr_connector ne $uvhs_ddr_connector} {
 puts "INFO: constrain UVHS DUT DDR to $uvhs_bound_ddr_connector"
 if {[info exists uvhs_memory_path_cells]} {
     puts "INFO: constrain XiangShan memory path to b0.f0: $uvhs_memory_path_cells"
-    puts "INFO: constrain XiangShan configuration path to b0.f0: $uvhs_config_path_cells"
+}
+if {[info exists uvhs_config_path_cells]} {
+    puts "INFO: constrain configuration path to b0.f0: $uvhs_config_path_cells"
 }
 if {[llength $uvhs_xiangshan_cell] == 1} {
     set uvhs_clock_enable_net \
@@ -286,7 +296,8 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         puts "INFO: constrain syscnt time bus to direct b0.f2-b0.f0 route"
     }
 }
-unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector \
+set fpga_diff_flash_fpga f0
+unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector uvhs_flash_gbus_cell \
     uvhs_bound_ddr_connector uvhs_f0_cells uvhs_memory_root_names \
     uvhs_memory_root_cells uvhs_memory_path_names uvhs_memory_path_cells \
     uvhs_config_path_names uvhs_config_path_cells \

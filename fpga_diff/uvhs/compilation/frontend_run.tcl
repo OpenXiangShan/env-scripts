@@ -135,6 +135,7 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
     # metadata.
     uvhs::import_blackbox generalBD ./rtl/soc/generalBD.dcp \
         -clock_enable_pairs {i_clk i_clk_en 1} -generalbd
+    uvhs::import_blackbox gbus_clk_wiz ./rtl/soc/gbus_clk_wiz.dcp
     puts "INFO: skip xdma_ep blackbox import for DiffTest host interface [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]"
 }
 uvhs::import_blackbox uvw_general_bus \
@@ -155,5 +156,12 @@ uvhs::start_frontend_shell_compat
 synthesize_design -parallel_option frontend
 save_working_space
 uvhs::register_runtime_memory hw.dat $ddr_inst_path
+if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+    set fpga_diff_gbus_clk_file [file join hw.dat fpga_diff_gbus_host_clk_hz]
+    set fpga_diff_gbus_clk_fp [open $fpga_diff_gbus_clk_file w]
+    puts $fpga_diff_gbus_clk_fp $uvhs::gbus_host_clk_hz
+    close $fpga_diff_gbus_clk_fp
+    puts "INFO: recorded frontend GBUS_HOST_CLK=$uvhs::gbus_host_clk_hz Hz in $fpga_diff_gbus_clk_file"
+}
 puts "UVHS_FRONTEND_SUCCESS"
 exit

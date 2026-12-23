@@ -1002,8 +1002,13 @@ wire [3:0]  uvhs_flash_axi_awqos;
 wire        uvhs_flash_axi_awvalid;
 wire        uvhs_flash_axi_awready;
 wire [7:0]  uvhs_flash_axi_wid;
+`ifdef DIFFTEST_HOST_GBUS
+wire [255:0] uvhs_flash_axi_wdata;
+wire [31:0]  uvhs_flash_axi_wstrb;
+`else
 wire [63:0] uvhs_flash_axi_wdata;
 wire [7:0]  uvhs_flash_axi_wstrb;
+`endif
 wire        uvhs_flash_axi_wlast;
 wire        uvhs_flash_axi_wvalid;
 wire        uvhs_flash_axi_wready;
@@ -1023,7 +1028,11 @@ wire [3:0]  uvhs_flash_axi_arqos;
 wire        uvhs_flash_axi_arvalid;
 wire        uvhs_flash_axi_arready;
 wire [7:0]  uvhs_flash_axi_rid;
+`ifdef DIFFTEST_HOST_GBUS
+wire [255:0] uvhs_flash_axi_rdata;
+`else
 wire [63:0] uvhs_flash_axi_rdata;
+`endif
 wire [1:0]  uvhs_flash_axi_rresp;
 wire        uvhs_flash_axi_rlast;
 wire        uvhs_flash_axi_rvalid;
@@ -1255,11 +1264,37 @@ wire [0:0]    br2cfg_wvalid;
 
   wire difftest_pcie_clock;
 `ifdef DIFFTEST_HOST_GBUS
-  // GBus has no XDMA user-clock output.  The DiffTest host-side protocol and
-  // the UVHS GeneralBD/GENERALBUS endpoints are synchronous to the always-on
-  // GBus host/user interface clock: use the real always-running UVHS host
-  // clock (dev_clk_i/clk6_p), not the gated CPU clock or infer_clock output.
-  wire gbus_host_clk = dev_clk_i;
+  // Dedicated 100 MHz GBus host clock derived from 80 MHz DDR refclk (clk7_p).
+  // Combine sys_rstn, rstn_sw4, and MMCM lock into one common active-low reset
+  // source synchronized into both gbus_host_clk and ref_clk_i so MMCM lock
+  // loss or either board reset resets both ends of all AXI-Lite CDC FIFOs and
+  // outstanding BAR transactions together.
+  wire gbus_host_clk;
+  wire gbus_clk_locked;
+  gbus_clk_wiz u_gbus_clk_wiz (
+      .clk_in1  (ddr_clk_p),
+      .resetn   (rstn_sw4),
+      .clk_out1 (gbus_host_clk),
+      .locked   (gbus_clk_locked)
+  );
+  wire gbus_cdc_rstn_async = sys_rstn & rstn_sw4 & gbus_clk_locked;
+  (* ASYNC_REG = "TRUE" *) reg [2:0] gbus_rstn_sync_ff = 3'b000;
+  always @(posedge gbus_host_clk or negedge gbus_cdc_rstn_async) begin
+      if (!gbus_cdc_rstn_async)
+          gbus_rstn_sync_ff <= 3'b000;
+      else
+          gbus_rstn_sync_ff <= {gbus_rstn_sync_ff[1:0], 1'b1};
+  end
+  wire gbus_rstn = gbus_rstn_sync_ff[2];
+
+  (* ASYNC_REG = "TRUE" *) reg [2:0] gbus_sys_rstn_sync_ff = 3'b000;
+  always @(posedge ref_clk_i or negedge gbus_cdc_rstn_async) begin
+      if (!gbus_cdc_rstn_async)
+          gbus_sys_rstn_sync_ff <= 3'b000;
+      else
+          gbus_sys_rstn_sync_ff <= {gbus_sys_rstn_sync_ff[1:0], 1'b1};
+  end
+  wire gbus_sys_rstn = gbus_sys_rstn_sync_ff[2];
   assign difftest_pcie_clock = gbus_host_clk;
 `endif
   assign sys_rstn_io = sys_rstn & ~io_host_reset;
@@ -1317,9 +1352,9 @@ wire [0:0]    br2cfg_wvalid;
   // and GBus stay compile-time exclusive owners of their inbound masters.
   uvhs_gbus_host_wrapper U_GBUS_HOST (
       .sys_clk_i                        (ref_clk_i),
-      .sys_rstn                         (sys_rstn),
+      .sys_rstn                         (gbus_sys_rstn),
       .gbus_host_clk                    (gbus_host_clk),
-      .rstn_sw4                         (rstn_sw4),
+      .rstn_sw4                         (gbus_rstn),
       .cpu_rstn_pcie                    (cpu_rstn_pcie),
       .difftest_stream_enable_pcie      (difftest_stream_enable_pcie),
       .difftest_to_host_axis_tvalid_io  (difftest_to_host_axis_tvalid_io),
@@ -1683,7 +1718,11 @@ SimTop_wrapper U_CPU_TOP(
     .difftest_from_host_axis_tlast   (difftest_from_host_axis_tlast),
     .difftest_clock_enable           (difftest_clock_enable),
     .difftest_ref_clock              (ref_clk_i),
+`ifdef DIFFTEST_HOST_GBUS
+    .difftest_ref_reset              (~gbus_sys_rstn),
+`else
     .difftest_ref_reset              (~sys_rstn),
+`endif
     .difftest_hostCtrl_reset         (io_host_reset),
     .difftest_hostCtrl_diffEnable    (io_host_diff_enable),
     .difftest_hostCtrl_ilaTrigger    (io_host_ila_trigger),

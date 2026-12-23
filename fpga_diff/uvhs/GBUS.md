@@ -8,8 +8,9 @@ on UVHS (`b0.f2` host path). General UVHS flow and XDMA options remain in
 
 - **C2H Dual-Slot URAM**: Uses a 1 MiB URAM ring at `[0x0fb0_0000, 0x0fc0_0000)`
   (`2 x 512 KiB` slots, `960 x 544 B` Z16 zero-mask frames + `32 B` `SLT1`
-  header = `522,272 B` per slot). `fpga-host` checks endpoint ID (`0x4742_5332`)
-  and geometry (`0x03c0_0220`) on startup before touching BAR/H2C.
+  header = `522,272 B` per slot). `fpga-gbus-relay` checks endpoint ID
+  (`0x4742_5332`) and geometry (`0x03c0_0220`) on startup before touching
+  BAR/H2C.
 - **Paths**:
   - **C2H**: `HostEndpoint` → `uvhs_gbus_z16` (`768 B → 544 B`) →
     `uvhs_gbus_c2h_dma` (`b0.f2` URAM) → `uvw_general_bus` (AXI3 port 0 reads).
@@ -19,6 +20,11 @@ on UVHS (`b0.f2` host path). General UVHS flow and XDMA options remain in
   - **BAR**: `generalBD` (`gbus_host_clk` / `rstn_sw4`) →
     `uvhs_generalbd_axilite_bridge` → `uvhs_axilite_cdc_bridge` → `XDMAConfigBar`
     (`sys_clk_i` / `sys_rstn`).
+- **Transport**: All GBus runs use the local `fpga-gbus-relay` daemon on the
+  UVHS runtime host (`127.0.0.1`, linking `libuvgbus.so`) streaming MASK-COL +
+  ZSTD slabs over TCP to a standard `fpga-host` (which has **zero**
+  `libuvgbus.so` dependency and supports FastREF/ForkREF). Single-host runs on
+  the runtime machine simply point both sides at `127.0.0.1`.
 - **Reset**: Use `uvhs_reset_cpu` (`SW5`) only between clean, completed runs.
   After an interrupted or hung run, stop the active runtime (`uvhs_runtime_stop`)
   and recover **SW6 + SW4 together** via `uvhs_write_bitstream` (or
@@ -39,37 +45,90 @@ make -C env-scripts/fpga_diff uvhs \
   UVHS_UVW_AXI4_TO_DDR4_SRC=<ddr_ip_dir>
 ```
 
-**Host (`fpga-host`)** (point `GBUS_RUNTIME_ROOT` at `<uvhs_root>/runtime_sw_service/export/gbus_runtime`
-or set `GBUS_LIBUVGBUS=/path/to/libuvgbus.so`):
+**Host (`fpga-host`, on the compute host — zero `libuvgbus.so` dependency)**:
 
 ```sh
 NOOP_HOME=<release> make -C <release>/difftest fpga-host \
   RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
-  DIFFTEST_HOSTIF=GBUS \
+  USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1
+```
+
+**Runtime daemon (`fpga-gbus-relay`, on the UVHS runtime host — the only binary
+linking `libuvgbus.so`)**:
+
+```sh
+make -C <difftest> fpga-gbus-relay \
   GBUS_RUNTIME_ROOT=/nfs/tools/UVHS/UVH_P4_0602/runtime_sw_service/export/gbus_runtime
 ```
 
 ## 3. Run
 
+### 3.1 Program bitstream
+
 ```sh
-# 1. Program & start runtime session (verify B0.F2 gbus in `query -ipinfo`)
+# Program & start runtime session (verify B0.F2 gbus in `query -ipinfo`)
 make -C env-scripts/fpga_diff uvhs_write_bitstream \
   FPGA_BACKEND=uvhs CPU=nutshell DIFFTEST_HOSTIF=GBUS \
   UVHS_RUNTIME_DB=<work>/hw.dat
+```
 
-# 2. Run DiffTest (defaults: localhost, B0.F2, GBUS_TIMING=0)
-./fpga-host -i <workload.bin> --diff=<riscv64-nemu-interpreter-so> --ram-size=128MB
+### 3.2 Run via relay helpers (recommended)
 
-# 3. Teardown
-make -C env-scripts/fpga_diff uvhs_halt_soc uvhs_runtime_stop \
-  FPGA_BACKEND=uvhs CPU=nutshell DIFFTEST_HOSTIF=GBUS
+For unprobed builds (such as the NutShell build above), use the standalone
+`tools/relay/host_env.sh` helper so no ILA hooks are generated:
+
+```sh
+eval "$(DIFFTEST_HOSTIF=GBUS FPGA_RELAY_BOARD=hejian-runtime \
+  FPGA_RELAY_DAEMON=/path/to/fpga-gbus-relay \
+  FPGA_RELAY_LISTEN=<compute-ipv4> FPGA_RELAY_PORT=55273 \
+  bash env-scripts/fpga_diff/tools/relay/host_env.sh)"
+trap "${FPGA_HOST_CLEANUP_CMD:-:}" EXIT
+/path/to/fpga-host -i <workload.bin> --ref-mode fork --diff <nemu.so> ...
+```
+
+For KMH builds with UHD probes enabled, use `make relay_host_env` with matching
+`CPU`, `SUFFIX`, and `FPGA_RUNTIME` (see [tools/relay/README.md](../tools/relay/README.md)):
+
+```sh
+eval "$(make -s -C env-scripts/fpga_diff relay_host_env \
+  FPGA_BACKEND=uvhs DIFFTEST_HOSTIF=GBUS CPU=kmh BIND_UART=0 \
+  FPGA_RUNTIME=hejian-runtime FPGA_RELAY_BOARD=hejian-runtime \
+  FPGA_RELAY_DAEMON=/path/to/fpga-gbus-relay \
+  FPGA_RELAY_LISTEN=<compute-ipv4> FPGA_RELAY_PORT=55273)"
+trap "${FPGA_HOST_CLEANUP_CMD:-:}" EXIT
+/path/to/fpga-host -i <workload.bin> --ref-mode fork --diff <nemu.so> ...
 ```
 
 | Env Var | Default | Description |
 | --- | --- | --- |
-| `GBUS_HOST` | `localhost` | UVHS runtime daemon host (`127.0.0.1` or remote IP) |
+| `GBUS_HOST` | `127.0.0.1` | Local UVHS runtime daemon host passed to `fpga-gbus-relay` |
 | `GBUS_BOARD` / `GBUS_FPGA` | `0` / `2` | Target board and FPGA hosting `U_GBUS_HOST` (`B0.F2`) |
-| `GBUS_TIMING` | `0` | Set `1` to print H2C/C2H timing and wire efficiency summary |
+| `FPGA_RELAY_BOARD` | *(required)* | SSH host running `uv_runtime_daemon` and `fpga-gbus-relay` |
+| `FPGA_RELAY_DAEMON` | `fpga-gbus-relay` | Daemon executable path on `FPGA_RELAY_BOARD` |
+| `FPGA_RELAY_LISTEN` / `FPGA_RELAY_PORT` | SSH IP / `55273` | Compute-host bind IPv4 and TCP port |
+
+### 3.3 Manual two-host or single-host invocation
+
+With a shared `0600` token file on both hosts (use `127.0.0.1` for single-host
+runs on the runtime machine):
+
+```sh
+# 1. Compute host (standard fpga-host; CompressedSlabPool is enabled by default):
+FPGA_RELAY_LISTEN=<compute-ipv4> FPGA_RELAY_PORT=55273 \
+  FPGA_RELAY_TOKEN_FILE=/dev/shm/relay.tok \
+  ./fpga-host -i <workload.bin> --ref-mode fork --diff <nemu.so> ...
+
+# 2. UVHS runtime host (connects to local 127.0.0.1 daemon & compute host):
+./fpga-gbus-relay --connect <compute-ipv4> --port 55273 \
+  --token-file /dev/shm/relay.tok --gbus-host 127.0.0.1 --board 0 --fpga 2
+```
+
+### 3.4 Teardown
+
+```sh
+make -C env-scripts/fpga_diff uvhs_halt_soc uvhs_runtime_stop \
+  FPGA_BACKEND=uvhs CPU=nutshell DIFFTEST_HOSTIF=GBUS
+```
 
 ## 4. C2H Register Map
 
@@ -90,7 +149,7 @@ GeneralBD `0x1000..0x103c`; C2H registers map to `0x2200..0x2254`.
 
 | Symptom | Action |
 | --- | --- |
-| `endpoint id mismatch` or `geometry mismatch` | Program a matching dual-slot GBus bitstream and verify `GBUS_FPGA` against `query -ipinfo` (`B0.F2`). |
+| `unexpected C2H ID` or `geometry mismatch` | Program a matching dual-slot GBus bitstream and verify `--fpga` / `GBUS_FPGA` against `query -ipinfo` (`B0.F2`). |
 | BAR read/write timeout on startup | Check `query -reset` (`rstn_sw6` and `rstn_sw4` must be `1`); stop runtime and re-run `uvhs_write_bitstream`. |
-| `RTL stream reset or sequence desync mid-run` | Stop active runtime (`uvhs_runtime_stop`), recover SW6+SW4 via `uvhs_write_bitstream`, and restart `fpga-host`. |
-| `SIGILL` or `GLIBC_* not found` on runtime host | Rebuild `fpga-host` with `-march=x86-64 -mtune=generic` (no `-march=native`) and bundle matching glibc/libuvgbus. |
+| `C2H hardware/desync error` mid-run | Stop active runtime (`uvhs_runtime_stop`), recover SW6+SW4 via `uvhs_write_bitstream`, and restart relay + `fpga-host`. |
+| `SIGILL` or `GLIBC_* not found` on runtime host | Rebuild `fpga-gbus-relay` on the runtime host (or with `-march=x86-64 -mtune=generic`) against its local `libuvgbus.so`. |

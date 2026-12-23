@@ -97,16 +97,41 @@ proc uvhs_release_cpu_after_memory {} {
 
 proc uvhs_find_gbus_endpoint {} {
     set ip_info [query -ipinfo -tclobj]
+    set flash_fpga [expr {[info exists ::env(UVHS_FLASH_FPGA)] ? [string tolower [string trim $::env(UVHS_FLASH_FPGA)]] : ""}]
+    if {$flash_fpga eq "" && [info exists ::uvhs_db_path] && $::uvhs_db_path ne ""} {
+        set flash_fpga_file [file join $::uvhs_db_path fpga_diff_flash_fpga]
+        if {[file isfile $flash_fpga_file]} {
+            set fh [open $flash_fpga_file r]
+            set flash_fpga [string tolower [string trim [read $fh]]]
+            close $fh
+        }
+    }
+    if {$flash_fpga ne "" && ![regexp {^f[0-9]+$} $flash_fpga]} {
+        error "UVHS_FLASH_FPGA must be of the form f<N>, got '$flash_fpga'"
+    }
+    set flash_instance [expr {[info exists ::env(UVHS_FLASH_INSTANCE)] ? [string trim $::env(UVHS_FLASH_INSTANCE)] : ""}]
+    if {$flash_instance ne "" && ![regexp {^[0-9]+$} $flash_instance]} {
+        error "UVHS_FLASH_INSTANCE must be a non-negative integer, got '$flash_instance'"
+    }
+    set all_endpoints {}
     set endpoints {}
     foreach line [split $ip_info "\n"] {
         if {[regexp -nocase {^\s*\S+\s+\S+\s+B([0-9]+)\.F([0-9]+)\s+[0-9]+\s+\S+\s+gbus\s+([0-9]+)} \
             $line -> board_index fpga_index instance]} {
-            lappend endpoints [list $board_index f$fpga_index $instance]
+            set ep [list $board_index f$fpga_index $instance]
+            lappend all_endpoints $ep
+            if {($flash_fpga eq "" || $flash_fpga eq "f$fpga_index") &&
+                ($flash_instance eq "" || $flash_instance eq $instance)} {
+                lappend endpoints $ep
+            }
         }
     }
+    set all_endpoints [lsort -unique $all_endpoints]
     set endpoints [lsort -unique $endpoints]
     if {[llength $endpoints] != 1} {
-        error "expected one generalBus endpoint, got [llength $endpoints]: $endpoints"
+        error [format \
+            "expected one generalBus endpoint (fpga='%s', instance='%s'; set UVHS_FLASH_FPGA and/or UVHS_FLASH_INSTANCE to disambiguate), matched %d: %s (all: %s)" \
+            $flash_fpga $flash_instance [llength $endpoints] $endpoints $all_endpoints]
     }
     return [lindex $endpoints 0]
 }
@@ -132,9 +157,10 @@ proc uvhs_write_flash_gbus {input_file base capacity} {
         error "flash image is $payload_size bytes, capacity is $capacity bytes"
     }
 
-    set transfer_size [expr {($payload_size + 7) & ~7}]
+    # Pad to 32 bytes so 256-bit GBus (and 64-bit XDMA) GeneralBus DMA transfers full beats.
+    set transfer_size [expr {($payload_size + 31) & ~31}]
     if {$transfer_size > $capacity} {
-        error "8-byte-aligned flash transfer exceeds capacity: $transfer_size > $capacity"
+        error "32-byte-aligned flash transfer exceeds capacity: $transfer_size > $capacity"
     }
     append payload [string repeat "\x00" [expr {$transfer_size - $payload_size}]]
 
@@ -236,6 +262,26 @@ proc uvhs_write_ddr_pairs {input_file rtl_path data_width} {
     puts "INFO: DDR backdoor write completed: $input_file"
 }
 
+proc uvhs_fixed_gbus_host_clk_hz {{db_path ""}} {
+    if {$db_path eq "" && [info exists ::uvhs_db_path]} {
+        set db_path $::uvhs_db_path
+    }
+    if {$db_path eq ""} {
+        return 0
+    }
+    set stamp_file [file join $db_path fpga_diff_gbus_host_clk_hz]
+    if {![file isfile $stamp_file]} {
+        return 0
+    }
+    set fh [open $stamp_file r]
+    set val [string trim [read $fh]]
+    close $fh
+    if {![regexp {^[1-9][0-9]*$} $val]} {
+        error "invalid GBUS host clock metadata in $stamp_file: '$val'"
+    }
+    return $val
+}
+
 proc uvhs_query_clock_frequency {clock} {
     set frequencies {}
     foreach line [split [query -clock -tclobj] "\n"] {
@@ -291,13 +337,29 @@ proc uvhs_query_clock_frequencies {} {
     return $freqs
 }
 
-proc uvhs_capture_parent_clock {capture_clock global_clocks} {
+proc uvhs_parent_clock_frequency {parent_clock {clock_freqs ""} {db_path ""}} {
+    if {$parent_clock eq "gbus_host_clk"} {
+        set fixed_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
+        if {$fixed_hz <= 0} {
+            error "missing GBUS host clock metadata (fpga_diff_gbus_host_clk_hz) for parent clock '$parent_clock'"
+        }
+        return $fixed_hz
+    }
+    if {$clock_freqs ne "" && [dict exists $clock_freqs $parent_clock]} {
+        return [dict get $clock_freqs $parent_clock]
+    }
+    return [uvhs_query_clock_frequency $parent_clock]
+}
+
+proc uvhs_capture_parent_clock {capture_clock global_clocks {db_path ""}} {
+    set capture_clock [string trim $capture_clock]
     if {$capture_clock eq ""} {
         return ""
     }
     if {$capture_clock in $global_clocks} {
         return $capture_clock
     }
+    set fixed_gbus_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
     # Split hierarchical paths (including UVHS _UVin_ flattened segments) into
     # complete identifiers so substrings like cqetmclk never alias tmclk.
     set normalized [string map {"_UVin_" "/"} $capture_clock]
@@ -314,9 +376,22 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks} {
             clk8_p - RTC_CLK_CTRL - inter_rtc_clk - tmclk - tmclk_buf {
                 set parent clk8_p
             }
-            clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk -
-            gbus_host_clk {
+            clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk {
                 set parent clk6_p
+            }
+            GBUS_HOST_CLK - u_gbus_clk_wiz - clk_out1_gbus_clk_wiz {
+                return "gbus_host_clk"
+            }
+            gbus_host_clk {
+                if {$fixed_gbus_hz > 0} {
+                    return "gbus_host_clk"
+                }
+                set parent clk6_p
+            }
+            difftest_pcie_clock {
+                if {$fixed_gbus_hz > 0} {
+                    return "gbus_host_clk"
+                }
             }
             default {
                 if {[regexp {^(SOC|RTC)_CLK_CTRL_rep[0-9]+$} $token -> kind]} {
@@ -331,13 +406,13 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks} {
     return ""
 }
 
-proc uvhs_gated_clock_frequency {gated_clock {clock_freqs ""}} {
+proc uvhs_gated_clock_frequency {gated_clock {clock_freqs ""} {db_path ""}} {
     if {$clock_freqs eq ""} { set clock_freqs [uvhs_query_clock_frequencies] }
-    set parent_clock [uvhs_capture_parent_clock $gated_clock [dict keys $clock_freqs]]
+    set parent_clock [uvhs_capture_parent_clock $gated_clock [dict keys $clock_freqs] $db_path]
     if {$parent_clock eq ""} {
         error "unresolved parent clock for gated capture clock '$gated_clock'"
     }
-    return [dict get $clock_freqs $parent_clock]
+    return [uvhs_parent_clock_frequency $parent_clock $clock_freqs $db_path]
 }
 
 proc uvhs_query_clock_names {{default_only 0}} {
@@ -531,6 +606,13 @@ proc uvhs_prepare_ila_clock {clock} {
         error "unknown capture clock '$clock'; available clocks: $clock_names"
     }
     set fpga_parent_counts [uvhs_capture_station_parent_counts $clock_names]
+    dict for {fpga inner} $fpga_parent_counts {
+        dict for {parent _} $inner {
+            if {![dict exists $cur_freqs $parent]} {
+                dict set cur_freqs $parent [uvhs_parent_clock_frequency $parent $cur_freqs]
+            }
+        }
+    }
 
     # UVHS allows 102.336 Gbit/s per FPGA. Keep ten percent headroom and sum
     # 512 * freq across every enabled station's actual parent clock per FPGA.
@@ -646,7 +728,8 @@ proc uvhs_prepare_ila_clock {clock} {
         dict for {fpga inner} $fpga_parent_counts {
             set actual_bps 0
             dict for {parent cnt} $inner {
-                incr actual_bps [expr {512 * $cnt * [dict get $result_freqs $parent]}]
+                set actual_freq [uvhs_parent_clock_frequency $parent $result_freqs]
+                incr actual_bps [expr {512 * $cnt * $actual_freq}]
             }
             if {$actual_bps > $bandwidth_limit} {
                 error [format \
@@ -876,6 +959,7 @@ proc uvhs_initialize_runtime {} {
         set db_path [file normalize [file join [pwd] .. hw.dat]]
     }
     puts "INFO: loading runtime database $db_path"
+    set ::uvhs_db_path $db_path
     load_db -db $db_path
 
     config -connector

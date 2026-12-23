@@ -129,8 +129,9 @@ partition effort and the `uv_placer_balance_slrs` PnR strategy.
 UVHS drives the AXI UART16550 from `clk6_p` at a fixed 50 MHz. The CPU/SoC
 `clk5_p` frequency comes from the system sign-off result committed in the
 selected runtime database, so each partition and PnR result runs at its own
-reported frequency. The GBus DiffTest host interface also uses this
-free-running UART/host clock, independent of CPU clock gating. The fixed UART
+reported frequency. The GBus DiffTest host interface derives a dedicated
+100 MHz free-running clock (`gbus_clk_wiz`) from the 80 MHz DDR reference
+clock (`clk7_p`), independent of CPU clock gating. The fixed UART
 clock matches the 50 MHz clock declared by the XiangShan FPGA device tree.
 
 `clk8_p` is then derived at a fixed 50:1 CPU-to-TMCLK
@@ -192,8 +193,9 @@ word width and calls `writemem -rtl`. It leaves the CPU halted until
 `uvhs_reset_cpu` is issued.
 
 `uvhs_write_flash` locates the compiled generalBus endpoint with
-`query -ipinfo -tclobj`, then writes through its 64-bit AXI port and the
-existing 32-bit AXI flash bridge. The generalBus view starts at offset zero;
+`query -ipinfo -tclobj`, then writes through its AXI port (64-bit on XDMA;
+256-bit with 32-byte aligned transfers on GBus) and the existing 32-bit AXI
+flash bridge. The generalBus view starts at offset zero;
 the CPU and normal JTAG address map are unchanged. A complete readback match
 is required before the command succeeds. The command holds the CPU while the
 boot image changes and releases it after the verified write; callers do not

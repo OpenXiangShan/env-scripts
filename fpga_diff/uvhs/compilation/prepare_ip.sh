@@ -194,7 +194,9 @@ export VIVADO_HOME=$UV_XILINX_VIVADO XILINX_VIVADO=$UV_XILINX_VIVADO
   -tclargs "${vivado_args[@]}"
 
 hostif=${DIFFTEST_HOSTIF:-XDMA}
+flash_axi_width=64
 if [[ $hostif == GBUS ]]; then
+  flash_axi_width=256
   generate_generalbus 256
   prepare_generalbd
 else
@@ -202,6 +204,13 @@ else
   # flash/runtime path. Generate it locally instead of checking in a DCP.
   generate_generalbus 64
 fi
+flash_last_bit=$((flash_axi_width - 1))
+require_stub_port "$work_dir/rtl/stubs/AXI_bridge.v" \
+  "input[[:space:]]+\[$flash_last_bit:0\][[:space:]]*UVHS_FLASH_AXI_wdata" \
+  "AXI_bridge UVHS_FLASH_AXI write data width; expected $flash_axi_width bits (rerun with UVHS_EXPORT_IP_FORCE=1 if switching host interface)"
+require_stub_port "$work_dir/rtl/stubs/AXI_bridge.v" \
+  "output[[:space:]]+\[$flash_last_bit:0\][[:space:]]*UVHS_FLASH_AXI_rdata" \
+  "AXI_bridge UVHS_FLASH_AXI read data width; expected $flash_axi_width bits (rerun with UVHS_EXPORT_IP_FORCE=1 if switching host interface)"
 
 # Import the externally generated DDR DCP using its canonical work-tree names.
 [[ $ddr_width == 64 || $ddr_width == 256 ]] || {
@@ -241,3 +250,16 @@ require_stub_port "$ddr_stub" \
 echo "INFO: verified UVHS DDR DCP AXI data width: $ddr_width"
 python3 "$script_dir/verify_ddr_ip.py" "$ddr_ecc" "$ddr_stub" \
   "$work_dir/rtl/soc/uvw_axi4_to_ddr4.dcp"
+
+ddr_pblock=$work_dir/script/uvw_axi4_to_ddr4_pblock.tcl
+carve_src=$script_dir/ddr_pblock_carve.tcl
+require_file "$carve_src"
+carve_marker="# FPGA_DIFF_DDR_PBLOCK_CARVE"
+if ! grep -qF "$carve_marker" "$ddr_pblock"; then
+  printf '\n' >>"$ddr_pblock"
+  cat "$carve_src" >>"$ddr_pblock"
+fi
+grep -qF "$carve_marker" "$ddr_pblock" || {
+  echo "ERROR: failed to append DDR pblock carve to $ddr_pblock" >&2
+  exit 1
+}
