@@ -10,7 +10,7 @@ import time
 from typing import IO, Any
 
 from .gcpt import GCPT
-from .types import EmuConfig, FreeCoreInfo, PendingTask
+from .types import EmuConfig, FreeCoreInfo, PendingTask, parse_emu_environment
 from .tracker import Tracker
 from .utils import format_duration
 
@@ -389,8 +389,15 @@ class Server:
             gcpt.stdout_path.open("w", encoding="utf-8") as fout,
             gcpt.stderr_path.open("w", encoding="utf-8") as ferr,
         ):
+            # Validate programmatic configs too, then quote each assignment as
+            # one SSH remote-shell word. A local export is not sent over SSH.
+            assignments = [
+                "=".join(parse_emu_environment(f"{key}={value}"))
+                for key, value in emu_config.environment.items()
+            ]
             run_cmd = (
-                (
+                (["env", *map(shlex.quote, assignments)] if assignments else [])
+                + (
                     [
                         "numactl",
                         "-m",

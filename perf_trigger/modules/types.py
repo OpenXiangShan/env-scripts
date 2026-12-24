@@ -3,11 +3,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
+import re
 import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .gcpt import GCPT
+
+
+def parse_emu_environment(assignment: str) -> tuple[str, str]:
+    """Parse one literal KEY=VALUE, never shell code. Repeated keys use last value."""
+    key, separator, value = assignment.partition("=")
+    if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        raise ValueError("--emu-env requires KEY=VALUE with a valid environment name")
+    if "\0" in value:
+        raise ValueError("--emu-env values cannot contain NUL")
+    return key, value
 
 
 @dataclass
@@ -22,6 +33,7 @@ class EmuConfig:
     dump_db: bool = False
     dry_run: bool = False
     max_cycles: int | None = None
+    environment: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

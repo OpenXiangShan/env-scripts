@@ -16,7 +16,7 @@ from modules.gcpt import GCPT
 from modules.lock import Heartbeat, FakeLock
 from modules.server import Server, path_for_numa
 from modules.spec import Spec, get_benchmarks, get_int_benchmarks, get_fp_benchmarks
-from modules.types import EmuConfig, FreeCoreInfo
+from modules.types import EmuConfig, FreeCoreInfo, parse_emu_environment
 from modules.tracker import Tracker
 from modules.utils import geomean
 
@@ -755,6 +755,11 @@ def main():
         "--threads", "-T", default=8, type=int, help="number of emu threads"
     )
     parser.add_argument(
+        "--emu-env", action="append", type=parse_emu_environment, default=[],
+        metavar="KEY=VALUE",
+        help="Literal environment assignment for each remote EMU; repeatable, last key wins",
+    )
+    parser.add_argument(
         "--cst-file",
         type=str,
         default="",
@@ -944,6 +949,7 @@ def main():
                     warmup=args.warmup,
                     max_instr=args.max_instr,
                     threads=args.threads,
+                    environment=dict(args.emu_env),
                     cst_file=cst_file,
                     dump_db=args.dump_db,
                     dry_run=args.dry_run,
