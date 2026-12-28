@@ -28,9 +28,20 @@
           "per_day": 1
         }
       ],
-      "random_gift": {
-        "name": "一盒随机口味哈根达斯（或一罐无糖可乐）"
-      }
+      "random_gifts": [
+        {
+          "id": "qiaolezi",
+          "name": "巧乐兹"
+        },
+        {
+          "id": "haagen_dazs",
+          "name": "哈根达斯"
+        },
+        {
+          "id": "coke",
+          "name": "无糖可乐"
+        }
+      ]
     }
   },
   "github": {

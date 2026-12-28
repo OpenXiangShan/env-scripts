@@ -473,7 +473,7 @@ def default_gift_settings() -> Dict[str, Any]:
                 "per_day": 1,
             }
         ],
-        "random_gift": {"name": RANDOM_GIFT_LABEL},
+        "random_gifts": [{"id": GIFT_KIND_RANDOM, "name": RANDOM_GIFT_LABEL}],
     }
 
 
@@ -553,6 +553,10 @@ def _parse_special_gifts(raw: Any) -> List[Dict[str, Any]]:
     return gifts
 
 
+def _parse_random_gifts(raw: Any) -> List[Dict[str, str]]:
+    return [{"id": str(item["id"]), "name": str(item["name"])} for item in raw]
+
+
 def _special_gift_active(gift: Mapping[str, Any], report_day: date) -> bool:
     if not gift.get("enabled"):
         return False
@@ -575,14 +579,8 @@ def gift_settings(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         settings["win_denominator"] = _parse_positive_int(raw.get("win_denominator"), "xiangshan_monitor.gifts.win_denominator")
     if "special_gifts" in raw:
         settings["special_gifts"] = _parse_special_gifts(raw.get("special_gifts"))
-    random_gift = raw.get("random_gift")
-    if random_gift is not None:
-        if not isinstance(random_gift, Mapping):
-            raise ConfigError("xiangshan_monitor.gifts.random_gift must be an object")
-        name = str(random_gift.get("name") or "").strip()
-        if not name:
-            raise ConfigError("xiangshan_monitor.gifts.random_gift.name is required")
-        settings["random_gift"] = {"name": name}
+    if "random_gifts" in raw:
+        settings["random_gifts"] = _parse_random_gifts(raw.get("random_gifts"))
     return settings
 
 
@@ -595,13 +593,17 @@ def _gift_reason_text(settings: Mapping[str, Any]) -> Dict[str, str]:
 
 
 def _gift_labels(settings: Mapping[str, Any]) -> Dict[str, str]:
-    labels = {GIFT_KIND_RANDOM: str((settings.get("random_gift") or {}).get("name") or RANDOM_GIFT_LABEL)}
+    random_gifts = settings.get("random_gifts") or []
+    labels = {str(gift["id"]): str(gift["name"]) for gift in random_gifts}
     for gift in settings.get("special_gifts") or []:
         labels[str(gift["id"])] = str(gift["name"])
     return labels
 
 
 def _award_inventory_key(award: Mapping[str, Any]) -> str:
+    random_id = str(award.get("random_id") or "").strip()
+    if random_id:
+        return random_id
     special_id = str(award.get("special_id") or "").strip()
     if special_id:
         return special_id
@@ -612,7 +614,8 @@ def resolve_gift_inventory(settings: Mapping[str, Any], delivery_history: Option
     stored = delivery_history.get("gift_inventory") if isinstance(delivery_history, Mapping) else None
     if not isinstance(stored, Mapping):
         stored = {}
-    keys = {GIFT_KIND_RANDOM, *[str(gift["id"]) for gift in settings.get("special_gifts") or []]}
+    keys = {str(gift["id"]) for gift in settings.get("random_gifts") or []}
+    keys.update(str(gift["id"]) for gift in settings.get("special_gifts") or [])
     keys.update(str(key) for key in stored)
     remaining: Dict[str, Optional[int]] = {}
     for key in keys:
@@ -668,6 +671,33 @@ def _take_stock(stock: Dict[str, Optional[int]], key: str) -> bool:
         return False
     stock[key] = int(stock[key]) - 1
     return True
+
+
+def _pick_weighted_random_gift(
+    report: Mapping[str, Any],
+    slot: int,
+    settings: Mapping[str, Any],
+    stock: Mapping[str, Optional[int]],
+) -> Optional[Dict[str, str]]:
+    """Pick one available random-gift type weighted by remaining stock."""
+    candidates: List[Tuple[Dict[str, str], int]] = []
+    for gift in settings.get("random_gifts") or []:
+        key = str(gift["id"])
+        available = stock.get(key)
+        weight = 1 if available is None else max(0, int(available))
+        if weight > 0:
+            candidates.append((gift, weight))
+    if not candidates:
+        return None
+    total = sum(weight for _gift, weight in candidates)
+    seed = (f"xiangshan-random-gift-pick-v1\n{_report_date(report).isoformat()}\n"
+            f"{_repository_head_snapshot(report)}\nslot:{slot}")
+    value = int.from_bytes(hashlib.sha256(seed.encode("utf-8")).digest(), "big") % total
+    for gift, weight in candidates:
+        if value < weight:
+            return gift
+        value -= weight
+    return candidates[-1][0]
 
 
 def _report_date(report: Mapping[str, Any]) -> date:
@@ -930,11 +960,13 @@ def resolve_gift_awards(
     awards: List[Dict[str, Any]] = []
     awarded_keys: set[str] = set()
 
-    def add_award(identity: Mapping[str, Any], kind: str, slot: Optional[int] = None, **extra: Any) -> bool:
+    def add_award(identity: Mapping[str, Any], kind: str, slot: Optional[int] = None,
+                  inventory_key: Optional[str] = None, **extra: Any) -> bool:
         key = str(identity["key"])
         if key in awarded_keys:
             return False
-        inventory_key = _award_inventory_key({"kind": kind, "special_id": extra.get("special_id")})
+        if inventory_key is None:
+            inventory_key = _award_inventory_key({"kind": kind, "special_id": extra.get("special_id")})
         if not _take_stock(stock, inventory_key):
             return False
         awarded_keys.add(key)
@@ -988,8 +1020,15 @@ def resolve_gift_awards(
     else:
         for slot in random_slots:
             person = slot_people.get(slot)
-            if person is not None:
-                add_award(person, GIFT_KIND_RANDOM, slot)
+            if person is None:
+                continue
+            gift = _pick_weighted_random_gift(report, slot, gifts, stock)
+            if gift is None:
+                continue
+            add_award(person, GIFT_KIND_RANDOM, slot,
+                      inventory_key=str(gift["id"]),
+                      label=str(gift["name"]),
+                      random_id=str(gift["id"]))
 
     return {
         "date": report_day.isoformat(),
@@ -1004,7 +1043,7 @@ def apply_gift_result(history: Dict[str, Any], result: Mapping[str, Any]) -> boo
     days = history.setdefault("days", [])
     if any(isinstance(item, Mapping) and item.get("date") == result_date for item in days):
         return False
-    compact_fields = ("key", "name", "email", "kind", "label", "reason", "slot", "special_id")
+    compact_fields = ("key", "name", "email", "kind", "label", "reason", "slot", "special_id", "random_id")
     days.append({
         "date": result_date,
         "highlights": [
