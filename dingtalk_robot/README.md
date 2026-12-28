@@ -21,7 +21,7 @@ Credentials, reports, and delivery history are stored locally and excluded from 
 
 ## Daily XiangShan Updates
 
-Summarizes mainline commits and GitHub stars, then generates Chinese messages recognizing contributors. Supports gift draws and limited-time gifts. Use `per_day` to set a daily gift quantity, or `per_person: true` to give one to each featured contributor.
+Summarizes mainline commits and GitHub stars, then generates Chinese messages recognizing contributors. Supports gift draws and limited-time gifts. Use `per_day` to set a daily gift quantity, or `per_person: true` to give one to each featured contributor. When `random_gifts` is configured, a winning random slot selects one available type weighted by its remaining stock in `delivery_history.json`'s `gift_inventory`.
 Binary files and SVG/drawio diagrams retain only their filenames; other files retain their diffs. Long reports are split automatically.
 
 ```bash
