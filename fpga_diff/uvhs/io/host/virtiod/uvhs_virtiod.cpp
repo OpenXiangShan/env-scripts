@@ -4,7 +4,7 @@
 // IRQs 3..8) over the shared U_UVHS_IO_GENERALBD CSR proxy (0x5000..0x5040)
 // and coherent U_UVHS_VIRTIO_GBUS DMA bridge:
 //   - Slot 0 (default): VirtIO-BLK (--image <disk.img>)
-//   - Additional slots: extensible via VirtioMmioDevice
+//   - Slot 1 (default): VirtIO-NET (--net user|sock:<path>|tap:<ifname>)
 //
 // Supports 3 transports via GBusClient:
 //   - direct : links UVHS libuvgbus.so directly
@@ -13,6 +13,7 @@
 
 #include "virtio_blk.h"
 #include "virtio_common.h"
+#include "virtio_net.h"
 
 #include <array>
 #include <chrono>
@@ -41,6 +42,9 @@ struct Options {
   std::string image_path;
   bool readonly = false;
   uint32_t blk_slot = 0;
+  // Network device options (Slot 1 by default)
+  NetBackendConfig net_cfg;
+  uint32_t net_slot = 1;
   // Common options
   bool verbose = false;
   uint32_t idle_us = 200;
@@ -49,7 +53,8 @@ struct Options {
 
 void print_usage(const char *prog) {
   std::fprintf(stderr,
-               "Usage: %s --image <disk.img> [options]\n"
+               "Usage: %s [--image <disk.img>] [--net user|sock:<path>|tap:<ifname>] [options]\n"
+               "At least one of --image or --net must be specified.\n"
                "Options:\n"
                "  --transport direct|broker|mock  Transport backend (default: direct)\n"
                "  --gbus-host <host>              UVHS runtime daemon host (default: 127.0.0.1)\n"
@@ -66,9 +71,14 @@ void print_usage(const char *prog) {
                "  --image <disk.img>              Attach VirtIO-BLK disk image\n"
                "  --slot <0..5>                   VirtIO-BLK MMIO slot (default: 0)\n"
                "  --readonly                      Expose VirtIO-BLK disk as read-only\n"
+               "  --net <spec>                    Attach VirtIO-NET (user | sock:<path> | tap:<if>)\n"
+               "  --net-slot <0..5>               VirtIO-NET MMIO slot (default: 1)\n"
+               "  --net-mac <aa:bb:cc:dd:ee:ff>   VirtIO-NET guest MAC (default: 52:54:00:12:34:56)\n"
+               "  --net-guest-ip <a.b.c.d>        User-mode guest IPv4 (default: 10.0.2.15)\n"
+               "  --net-gw-ip <a.b.c.d>           User-mode gateway IPv4 (default: 10.0.2.2)\n"
                "  --no-reset                      Skip VIO_CTRL soft_reset on startup\n"
                "  --idle-us <N>                   Deep-idle poll sleep in us (default: 200)\n"
-               "  --verbose                       Log every block request\n",
+               "  --verbose                       Log every block/network request\n",
                prog);
 }
 
@@ -86,6 +96,36 @@ bool parse_args(int argc, char **argv, Options &opt) {
       const char *v = need_val("--image");
       if (!v) return false;
       opt.image_path = v;
+    } else if (arg == "--net") {
+      const char *v = need_val("--net");
+      if (!v) return false;
+      opt.net_cfg.spec = v;
+    } else if (arg == "--net-slot") {
+      const char *v = need_val("--net-slot");
+      if (!v) return false;
+      opt.net_slot = uint32_t(std::strtoul(v, nullptr, 0));
+      if (opt.net_slot >= MAX_VIRTIO_SLOTS) {
+        std::fprintf(stderr, "ERROR: --net-slot must be 0..%u\n", MAX_VIRTIO_SLOTS - 1U);
+        return false;
+      }
+    } else if (arg == "--net-mac") {
+      const char *v = need_val("--net-mac");
+      if (!v || !parse_mac_addr(v, opt.net_cfg.guest_mac)) {
+        std::fprintf(stderr, "ERROR: invalid --net-mac (expected aa:bb:cc:dd:ee:ff)\n");
+        return false;
+      }
+    } else if (arg == "--net-guest-ip") {
+      const char *v = need_val("--net-guest-ip");
+      if (!v || !parse_ipv4_addr(v, opt.net_cfg.guest_ip_host_order)) {
+        std::fprintf(stderr, "ERROR: invalid --net-guest-ip\n");
+        return false;
+      }
+    } else if (arg == "--net-gw-ip") {
+      const char *v = need_val("--net-gw-ip");
+      if (!v || !parse_ipv4_addr(v, opt.net_cfg.gw_ip_host_order)) {
+        std::fprintf(stderr, "ERROR: invalid --net-gw-ip\n");
+        return false;
+      }
     } else if (arg == "--transport") {
       const char *v = need_val("--transport");
       if (!v) return false;
@@ -166,8 +206,13 @@ bool parse_args(int argc, char **argv, Options &opt) {
       return false;
     }
   }
-  if (opt.image_path.empty()) {
-    std::fprintf(stderr, "ERROR: --image <disk.img> is required\n");
+  if (opt.image_path.empty() && opt.net_cfg.spec.empty()) {
+    std::fprintf(stderr, "ERROR: at least one of --image or --net is required\n");
+    return false;
+  }
+  if (!opt.image_path.empty() && !opt.net_cfg.spec.empty() && opt.blk_slot == opt.net_slot) {
+    std::fprintf(stderr, "ERROR: --slot (%u) and --net-slot (%u) must differ\n",
+                 opt.blk_slot, opt.net_slot);
     return false;
   }
   constexpr uint64_t kMaxDmaWireBytes = 0x100000000ULL; // 4 GiB (32-bit VIO_SWRITE / 4-bit VIO_DMA_WIN)
@@ -180,6 +225,7 @@ bool parse_args(int argc, char **argv, Options &opt) {
                  (unsigned long long)opt.client.dram_size);
     return false;
   }
+  opt.net_cfg.verbose = opt.verbose;
   return true;
 }
 
@@ -228,6 +274,18 @@ int main(int argc, char **argv) {
     img_bytes = uint64_t(st.st_size) & ~uint64_t(BLK_SECTOR_SZ - 1);
   }
 
+  std::unique_ptr<VirtioNetBackend> net_backend;
+  if (!opt.net_cfg.spec.empty()) {
+    std::string err;
+    net_backend = create_net_backend(opt.net_cfg, &err);
+    if (!net_backend) {
+      std::fprintf(stderr, "[uvhs_virtiod] failed to initialize --net %s: %s\n",
+                   opt.net_cfg.spec.c_str(), err.c_str());
+      if (img_fd >= 0) ::close(img_fd);
+      return 1;
+    }
+  }
+
   GBusClient gbus;
   if (!gbus.open(opt.client)) {
     if (img_fd >= 0) ::close(img_fd);
@@ -263,11 +321,19 @@ int main(int argc, char **argv) {
     return 1;
   }
   const uint32_t hw_slot_cnt = (caps >> 24) & 0xFFU;
-  if (hw_slot_cnt > 0 && !opt.image_path.empty() && opt.blk_slot >= hw_slot_cnt) {
-    std::fprintf(stderr, "[uvhs_virtiod] requested --slot %u exceeds hardware VIRTIO_SLOT_CNT=%u\n",
-                 opt.blk_slot, hw_slot_cnt);
-    cleanup_early();
-    return 1;
+  if (hw_slot_cnt > 0) {
+    if (!opt.image_path.empty() && opt.blk_slot >= hw_slot_cnt) {
+      std::fprintf(stderr, "[uvhs_virtiod] requested --slot %u exceeds hardware VIRTIO_SLOT_CNT=%u\n",
+                   opt.blk_slot, hw_slot_cnt);
+      cleanup_early();
+      return 1;
+    }
+    if (net_backend && opt.net_slot >= hw_slot_cnt) {
+      std::fprintf(stderr, "[uvhs_virtiod] requested --net-slot %u exceeds hardware VIRTIO_SLOT_CNT=%u\n",
+                   opt.net_slot, hw_slot_cnt);
+      cleanup_early();
+      return 1;
+    }
   }
   gbus.set_dma_base_offset(dma_base);
   constexpr uint64_t kMaxDmaWireAddr = 0x100000000ULL; // 32-bit VIO_SWRITE_ADDR / 4-bit VIO_DMA_WIN cap
@@ -323,12 +389,21 @@ int main(int argc, char **argv) {
 
   std::array<std::unique_ptr<VirtioMmioDevice>, MAX_VIRTIO_SLOTS> slots;
   VirtioBlkDevice *blk_ptr = nullptr;
+  VirtioNetDevice *net_ptr = nullptr;
 
   if (img_fd >= 0) {
     auto d = std::make_unique<VirtioBlkDevice>(gbus, img_fd, img_bytes, opt.readonly,
                                                opt.blk_slot, opt.verbose);
     blk_ptr = d.get();
     slots[opt.blk_slot] = std::move(d);
+  }
+  std::string net_desc = "none";
+  if (net_backend) {
+    net_desc = net_backend->describe();
+    auto d = std::make_unique<VirtioNetDevice>(gbus, std::move(net_backend),
+                                               opt.net_cfg.guest_mac, opt.net_slot, opt.verbose);
+    net_ptr = d.get();
+    slots[opt.net_slot] = std::move(d);
   }
 
   std::fprintf(stderr, "[uvhs_virtiod] ready:");
@@ -337,6 +412,11 @@ int main(int argc, char **argv) {
                  opt.blk_slot, opt.image_path.c_str(),
                  (unsigned long long)(img_bytes / (1024ULL * 1024ULL)),
                  opt.readonly ? "RO" : "RW");
+  }
+  if (net_ptr) {
+    const auto &m = opt.net_cfg.guest_mac;
+    std::fprintf(stderr, " net[slot=%u]=%s(mac=%02x:%02x:%02x:%02x:%02x:%02x)",
+                 opt.net_slot, net_desc.c_str(), m[0], m[1], m[2], m[3], m[4], m[5]);
   }
   std::fprintf(stderr,
                " hw_slots=%u CSR=B%u.F%u:inst%u DMA=B%u.F%u:inst%u dma_base=0x%08x dma_win=%s(0x%02x) caps=0x%08x hb=%u->%u\n",

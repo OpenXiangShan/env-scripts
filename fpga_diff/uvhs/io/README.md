@@ -3,10 +3,10 @@
 Self-contained RTL, host daemons, and verification suites for opt-in UVHS
 virtualized peripherals over GeneralBD / GBus. Implements Virtual UART0
 (`UVHS_VUART_ENABLE=1`) and VirtIO 1.1 MMIO v2 over coherent GBus DMA
-(`UVHS_VIRTIO_ENABLE=1`, 6-slot framework with VirtIO-BLK), with shared MMIO
-routing (`uvhs_peri_demux`), GeneralBD CSR hub (`uvhs_io_csr_hub`), and
-top-level wrapper (`uvhs_io_subsys`) kept cleanly separated from device-specific
-RTL under `rtl/vuart/` and `rtl/virtio/`.
+(`UVHS_VIRTIO_ENABLE=1`, 6-slot framework with VirtIO-BLK and VirtIO-NET),
+with shared MMIO routing (`uvhs_peri_demux`), GeneralBD CSR hub
+(`uvhs_io_csr_hub`), and top-level wrapper (`uvhs_io_subsys`) kept cleanly
+separated from device-specific RTL under `rtl/vuart/` and `rtl/virtio/`.
 
 ## Layout
 
@@ -29,8 +29,8 @@ uvhs/io/
 │   ├── common/                 # Shared GBus RPC protocol and C++17 client
 │   ├── gbusd/                  # Single-owner GBus RPC broker (uvhs_gbusd)
 │   ├── vuartd/                 # 1-to-N PTY & Unix-socket hub daemon (uvhs_vuartd)
-│   ├── virtiod/                # Multi-slot VirtIO host daemon (uvhs_virtiod, VirtIO-BLK)
-│   └── tests/test_vuart_mux.py # 7-test multi-FPGA & dual-task multiplexing suite
+│   ├── virtiod/                # Multi-slot VirtIO host daemon (uvhs_virtiod, BLK + NET)
+│   └── tests/                  # vUART mux (test_vuart_mux.py) & VirtIO-NET (test_virtio_net.cpp)
 └── tb/
     ├── Makefile                # Verilator -Wall lint + vUART, serializer & VirtIO suites
     ├── sim_gbus_axilite_cdc.sv # AXI-Lite simulation model for the serializer bench
@@ -108,7 +108,11 @@ make -C fpga_diff/uvhs/io/host uvhs UV_ROOT=/path/to/UVH_P4_0602
 eval "$(fpga_diff/uvhs/runtime/bind_uart.sh --mode vuart --fpga 0 \
   --ro-pty-link /tmp/vuart0.ro)"
 
-# 5. Use the broker with the VirtIO DMA instance assigned by the build
+# 5. Run VirtIO-BLK + VirtIO-NET via broker (using the build's DMA instance)
+#    --net user requires libslirp (auto-detected via pkg-config; override with
+#    HAVE_LIBSLIRP=1|0 or LIBSLIRP_PREFIX=<dir>); --net sock:<path> and tap:<if>
+#    have zero external dependencies.
 fpga_diff/uvhs/io/host/build/uvhs_virtiod_uvhs --transport broker \
-  --sock /tmp/uvhs-gbusd.sock --fpga 0 --dma-instance 1 --image disk.img
+  --sock /tmp/uvhs-gbusd.sock --fpga 0 --dma-instance 1 \
+  --image disk.img --net user
 ```
