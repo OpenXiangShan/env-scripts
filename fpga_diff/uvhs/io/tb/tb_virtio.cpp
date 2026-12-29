@@ -1928,20 +1928,264 @@ static int run_e2e_r7_server(const std::string &sock_path) {
   return 0;
 }
 
+// ---- E2E Suite 4 (--e2e-net-sock): Dual-Slot BLK + NET (ARP/ICMP/UDP/HTTP 32 KiB) ----
+static int run_e2e_net_server(const std::string &sock_path, uint16_t http_port, uint16_t udp_port) {
+  E2eServer srv(16 * 1024 * 1024, false);
+  if (!srv.listen_and_accept(sock_path, "E2E-NET")) return 1;
+
+  bool cnt_dma = false; uint64_t dma_ops = 0;
+  srv.on_dma_read  = [&](uint64_t, uint32_t, SimHarness::CpuAxiTxn *) { if (cnt_dma) dma_ops++; };
+  srv.on_dma_write = [&](uint64_t, uint32_t) { if (cnt_dma) dma_ops++; };
+
+  auto rd16 = [](const uint8_t *p) { return uint16_t((p[0] << 8) | p[1]); };
+  auto rd32 = [](const uint8_t *p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; };
+  auto wr16 = [](uint8_t *p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); };
+  auto wr32 = [](uint8_t *p, uint32_t v) { p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v); };
+  auto csum = [](const uint8_t *d, size_t n) {
+    uint32_t s = 0;
+    for (size_t i = 0; i + 1 < n; i += 2) s += (uint32_t(d[i]) << 8) | d[i + 1];
+    if (n & 1) s += uint32_t(d[n - 1]) << 8;
+    while (s >> 16) s = (s & 0xFFFFu) + (s >> 16);
+    return uint16_t(~s & 0xFFFFu);
+  };
+  auto l4_csum = [&](uint32_t sip, uint32_t dip, uint8_t proto, const uint8_t *l4, size_t n) {
+    uint8_t ps[12]; wr32(ps, sip); wr32(ps + 4, dip); ps[8] = 0; ps[9] = proto; wr16(ps + 10, uint16_t(n));
+    uint32_t s = 0;
+    for (size_t i = 0; i < 12; i += 2) s += (uint32_t(ps[i]) << 8) | ps[i + 1];
+    for (size_t i = 0; i + 1 < n; i += 2) s += (uint32_t(l4[i]) << 8) | l4[i + 1];
+    if (n & 1) s += uint32_t(l4[n - 1]) << 8;
+    while (s >> 16) s = (s & 0xFFFFu) + (s >> 16);
+    return uint16_t(~s & 0xFFFFu);
+  };
+
+  srv.wait_daemon_ready();
+  // Step 1: Dual-slot discovery + MAC + LINK_UP
+  assert(srv.mmio_r32(0, 0x008) == 2u && srv.mmio_r32(1, 0x008) == 1u && srv.mmio_r32(2, 0x008) == 0u);
+  uint32_t mw0 = srv.mmio_r32(1, 0x100), mw1 = srv.mmio_r32(1, 0x104);
+  uint8_t gmac[6] = {uint8_t(mw0), uint8_t(mw0 >> 8), uint8_t(mw0 >> 16), uint8_t(mw0 >> 24), uint8_t(mw1), uint8_t(mw1 >> 8)};
+  assert(gmac[0] == 0x52 && gmac[5] == 0x56 && uint16_t(mw1 >> 16) == 1u);
+
+  // Setup Slot 1 RX(q0) + TX(q1)
+  const uint64_t RX_D = 0x80200000ULL, RX_A = 0x80201000ULL, RX_U = 0x80202000ULL, RX_B = 0x80210000ULL;
+  const uint64_t TX_D = 0x80204000ULL, TX_A = 0x80205000ULL, TX_U = 0x80206000ULL, TX_H = 0x80230000ULL, TX_F = 0x80231000ULL;
+  constexpr uint32_t QN = 16;
+  auto init_net_slot = [&]() {
+    srv.zero_ram(RX_A, 256); srv.zero_ram(RX_U, 256); srv.zero_ram(TX_A, 256); srv.zero_ram(TX_U, 256);
+    srv.mmio_w32(1, 0x070, 0); srv.mmio_w32(1, 0x070, 1 | 2);
+    srv.mmio_w32(1, 0x024, 0); srv.mmio_w32(1, 0x020, (1u << 5) | (1u << 16));
+    srv.mmio_w32(1, 0x024, 1); srv.mmio_w32(1, 0x020, 1u);
+    srv.mmio_w32(1, 0x070, 1 | 2 | 8);
+    for (uint32_t q = 0; q < 2; ++q) {
+      srv.mmio_w32(1, 0x030, q); srv.mmio_w32(1, 0x038, QN);
+      srv.mmio_w32(1, 0x080, uint32_t(q ? TX_D : RX_D)); srv.mmio_w32(1, 0x084, 0);
+      srv.mmio_w32(1, 0x090, uint32_t(q ? TX_A : RX_A)); srv.mmio_w32(1, 0x094, 0);
+      srv.mmio_w32(1, 0x0A0, uint32_t(q ? TX_U : RX_U)); srv.mmio_w32(1, 0x0A4, 0);
+      srv.mmio_w32(1, 0x044, 1);
+    }
+    srv.mmio_w32(1, 0x070, 1 | 2 | 8 | 4);
+  };
+  init_net_slot();
+  srv.mmio_w32(1, 0x030, 2); assert(srv.mmio_r32(1, 0x034) == 0u);
+
+  uint16_t rx_a = 0, rx_u = 0, tx_a = 0, tx_u = 0;
+  for (uint16_t i = 0; i < QN; ++i) {
+    VirtqDesc d{RX_B + uint64_t(i) * 2048ULL, 2048u, 2u, 0};
+    srv.store(RX_D + i * 16ULL, &d, 16); srv.store(RX_A + 4 + i * 2ULL, &i, 2); rx_a++;
+  }
+  srv.store(RX_A + 2, &rx_a, 2); srv.mmio_w32(1, 0x050, 0);
+
+  auto send_eth = [&](const std::vector<uint8_t> &f) {
+    uint8_t z[12]{}; srv.store(TX_H, z, 12); srv.store(TX_F, f.data(), f.size());
+    VirtqDesc d0{TX_H, 12, 1, 1}, d1{TX_F, uint32_t(f.size()), 0, 0};
+    srv.store(TX_D, &d0, 16); srv.store(TX_D + 16, &d1, 16);
+    uint16_t h = 0; srv.store(TX_A + 4 + (tx_a % QN) * 2ULL, &h, 2); tx_a++; srv.store(TX_A + 2, &tx_a, 2);
+    srv.mmio_w32(1, 0x050, 1);
+    for (int g = 0;; ++g) {
+      uint16_t cur = 0; srv.load(TX_U + 2, &cur, 2);
+      if (cur != tx_u && (srv.sim.dut->virtio_irq & 2u)) { tx_u = cur; break; }
+      assert(srv.service_once(nullptr)); srv.sim.step_event(); assert(g < 2000000);
+    }
+  };
+  auto recv_eth = [&](std::vector<uint8_t> &out) -> bool {
+    for (int g = 0; g < 4000000; ++g) {
+      uint16_t cur = 0; srv.load(RX_U + 2, &cur, 2);
+      if (cur != rx_u) {
+        VirtqUsedElem ue{}; srv.load(RX_U + 4 + (rx_u % QN) * 8ULL, &ue, 8);
+        assert(ue.id < QN && ue.len > 12u && ue.len <= 2048u);
+        std::vector<uint8_t> raw(ue.len); srv.load(RX_B + uint64_t(ue.id) * 2048ULL, raw.data(), ue.len);
+        for (int k = 0; k < 12; ++k) assert(raw[k] == 0);
+        out.assign(raw.begin() + 12, raw.end()); rx_u++;
+        uint16_t id16 = uint16_t(ue.id); srv.store(RX_A + 4 + (rx_a % QN) * 2ULL, &id16, 2);
+        rx_a++; srv.store(RX_A + 2, &rx_a, 2);
+        if (srv.sim.dut->virtio_irq & 2u) { uint32_t isr = srv.mmio_r32(1, 0x060); if (isr) srv.mmio_w32(1, 0x064, isr); }
+        if ((rx_u % 4u) == 0u) srv.mmio_w32(1, 0x050, 0);
+        return true;
+      }
+      if (!srv.service_once(nullptr)) return false;
+      srv.sim.step_event();
+    }
+    return false;
+  };
+
+  constexpr uint32_t GIP = 0x0A00020Fu, GWIP = 0x0A000202u;
+  uint8_t gwmac[6]{};
+  // Step 2: ARP + IRQ isolation
+  {
+    std::vector<uint8_t> arp(42, 0), rep;
+    std::memset(arp.data(), 0xFF, 6); std::memcpy(arp.data() + 6, gmac, 6); wr16(arp.data() + 12, 0x0806);
+    uint8_t *a = arp.data() + 14; wr16(a, 1); wr16(a + 2, 0x0800); a[4] = 6; a[5] = 4; wr16(a + 6, 1);
+    std::memcpy(a + 8, gmac, 6); wr32(a + 14, GIP); wr32(a + 24, GWIP);
+    send_eth(arp); srv.sim.tick_cpu(6);
+    assert((srv.sim.dut->virtio_irq & 3u) == 2u);
+    assert(recv_eth(rep) && rep.size() >= 42 && rd16(rep.data() + 20) == 2u && rd32(rep.data() + 28) == GWIP);
+    std::memcpy(gwmac, rep.data() + 22, 6);
+  }
+  auto build_ip = [&](uint8_t proto, const std::vector<uint8_t> &l4) {
+    std::vector<uint8_t> f(34 + l4.size(), 0);
+    std::memcpy(f.data(), gwmac, 6); std::memcpy(f.data() + 6, gmac, 6); wr16(f.data() + 12, 0x0800);
+    uint8_t *ip = f.data() + 14; ip[0] = 0x45; wr16(ip + 2, uint16_t(20 + l4.size()));
+    wr16(ip + 4, 1); wr16(ip + 6, 0x4000); ip[8] = 64; ip[9] = proto;
+    wr32(ip + 12, GIP); wr32(ip + 16, GWIP); wr16(ip + 10, csum(ip, 20));
+    std::memcpy(ip + 20, l4.data(), l4.size());
+    return f;
+  };
+  // Step 3: ICMP 1000B Echo
+  {
+    std::vector<uint8_t> ic(1008, 0), rep; ic[0] = 8; wr16(ic.data() + 4, 0x1234); wr16(ic.data() + 6, 7);
+    for (size_t k = 0; k < 1000; ++k) ic[8 + k] = uint8_t((k * 37 + 0xA5) & 0xFF);
+    wr16(ic.data() + 2, csum(ic.data(), ic.size()));
+    send_eth(build_ip(1, ic));
+    assert(recv_eth(rep) && rep.size() >= 1042 && csum(rep.data() + 14, 20) == 0 && csum(rep.data() + 34, 1008) == 0);
+    assert(rep[34] == 0 && std::memcmp(rep.data() + 42, ic.data() + 8, 1000) == 0);
+  }
+  // Step 4: UDP NAT roundtrip
+  if (udp_port > 0) {
+    const std::string msg = "HELLO_UVHS_VIRTIO_NET_UDP_2026";
+    std::vector<uint8_t> u(8 + msg.size(), 0), rep;
+    wr16(u.data(), 40001); wr16(u.data() + 2, udp_port); wr16(u.data() + 4, uint16_t(u.size()));
+    std::memcpy(u.data() + 8, msg.data(), msg.size());
+    wr16(u.data() + 6, l4_csum(GIP, GWIP, 17, u.data(), u.size()));
+    send_eth(build_ip(17, u));
+    assert(recv_eth(rep) && rep.size() >= 42 && rep[23] == 17);
+    uint16_t ul = rd16(rep.data() + 38);
+    assert(l4_csum(GWIP, GIP, 17, rep.data() + 34, ul) == 0);
+    assert(std::string(reinterpret_cast<const char *>(rep.data() + 42), ul - 8) == "ECHO:" + msg);
+  }
+  // Step 5: TCP HTTP 32 KiB + final TCP_ACK after FIN|ACK
+  if (http_port > 0) {
+    uint32_t gseq = 0x20001000u, snxt = 0;
+    auto send_tcp = [&](uint8_t fl, const uint8_t *pl, size_t n) {
+      std::vector<uint8_t> t(20 + n, 0);
+      wr16(t.data(), 41234); wr16(t.data() + 2, http_port); wr32(t.data() + 4, gseq); wr32(t.data() + 8, snxt);
+      t[12] = 0x50; t[13] = fl; wr16(t.data() + 14, 32768);
+      if (n) std::memcpy(t.data() + 20, pl, n);
+      wr16(t.data() + 16, l4_csum(GIP, GWIP, 6, t.data(), t.size()));
+      send_eth(build_ip(6, t));
+    };
+    send_tcp(0x02, nullptr, 0); gseq++;
+    std::vector<uint8_t> rep, stream;
+    assert(recv_eth(rep) && rep[23] == 6 && (rep[47] & 0x12u) == 0x12u && rd32(rep.data() + 42) == gseq);
+    snxt = rd32(rep.data() + 38) + 1u;
+    std::string req = "GET /payload.bin HTTP/1.0\r\nHost: 10.0.2.2\r\n\r\n";
+    send_tcp(0x18, reinterpret_cast<const uint8_t *>(req.data()), req.size()); gseq += uint32_t(req.size());
+    bool got_fin = false;
+    while (!got_fin) {
+      assert(recv_eth(rep));
+      if (rep.size() < 54 || rd16(rep.data() + 12) != 0x0800 || rep[23] != 6) continue;
+      uint16_t tl = rd16(rep.data() + 16) - 20; const uint8_t *rt = rep.data() + 34;
+      assert(l4_csum(GWIP, GIP, 6, rt, tl) == 0);
+      size_t doff = size_t(rt[12] >> 4) * 4, dlen = tl - doff;
+      uint32_t ss = rd32(rt + 4);
+      if (ss == snxt && dlen) { stream.insert(stream.end(), rt + doff, rt + doff + dlen); snxt += uint32_t(dlen); }
+      if ((rt[13] & 1u) && ss + uint32_t(dlen) == snxt) { snxt++; got_fin = true; }
+      if (dlen || got_fin) { send_tcp(got_fin ? 0x11u : 0x10u, nullptr, 0); if (got_fin) gseq++; }
+    }
+    bool got_ack = false;
+    for (int w = 0; w < 4 && !got_ack; ++w) {
+      assert(recv_eth(rep));
+      if (rep.size() < 54 || rep[23] != 6) continue;
+      assert((rep[47] & 4u) == 0u); // No RST!
+      if ((rep[47] & 0x10u) && rd32(rep.data() + 42) == gseq) got_ack = true;
+    }
+    assert(got_ack);
+    const char *sep = "\r\n\r\n";
+    auto it = std::search(stream.begin(), stream.end(), sep, sep + 4);
+    assert(it != stream.end());
+    std::vector<uint8_t> body(it + 4, stream.end());
+    assert(body.size() == 32768u);
+    for (size_t k = 0; k < body.size(); ++k) assert(body[k] == uint8_t(((k * 131u) ^ (k >> 3) ^ 0x5Au) & 0xFFu));
+    uint32_t isr1 = srv.mmio_r32(1, 0x060); if (isr1) srv.mmio_w32(1, 0x064, isr1);
+  }
+
+  // Step 6: Concurrent Slot 0 BLK + Slot 1 reset isolation
+  {
+    GuestBlk blk; srv.mmio_w32(0, 0x014, 0); blk.init(srv, srv.mmio_r32(0, 0x010));
+    uint8_t pat[1024], rdb[1024]{}, st = 0xFF;
+    for (int k = 0; k < 1024; ++k) pat[k] = uint8_t(k ^ 0xC3);
+    VirtioBlkReqHdr wh{1, 0, 4}, rh{0, 0, 4}; uint32_t ulen = 0;
+    srv.store(0x80110000ULL, &wh, 16); srv.store(0x80111000ULL, pat, 1024); srv.store(0x80112000ULL, &st, 1);
+    blk.submit_and_wait(srv, {{0x80110000ULL, 16, 0, 0}, {0x80111000ULL, 1024, 0, 0}, {0x80112000ULL, 1, 2, 0}}, ulen);
+    srv.store(0x80110000ULL, &rh, 16); srv.store(0x80111000ULL, rdb, 1024);
+    blk.submit_and_wait(srv, {{0x80110000ULL, 16, 0, 0}, {0x80111000ULL, 1024, 2, 0}, {0x80112000ULL, 1, 2, 0}}, ulen);
+    srv.load(0x80111000ULL, rdb, 1024); assert(std::memcmp(pat, rdb, 1024) == 0);
+    srv.mmio_w32(1, 0x070, 0); srv.sim.tick_cpu(6);
+    assert((srv.sim.dut->virtio_irq & 2u) == 0u && srv.mmio_r32(0, 0x070) == (1u | 2u | 8u | 4u));
+  }
+
+  // Step 7: Slot 2 placeholder + CPU-reset NET RX invalidation (0 stale DMA & rx_pending_ purged)
+  {
+    assert(srv.mmio_r32(2, 0x000) == 0x74726976u && srv.mmio_r32(2, 0x004) == 2u && srv.mmio_r32(2, 0x008) == 0u);
+    init_net_slot();
+    rx_a = rx_u = tx_a = tx_u = 0;
+    // Stage a real inbound ARP reply in VirtioNetDevice::rx_pending_ while RX ring is empty.
+    std::vector<uint8_t> arp(42, 0);
+    std::memset(arp.data(), 0xFF, 6); std::memcpy(arp.data() + 6, gmac, 6); wr16(arp.data() + 12, 0x0806);
+    uint8_t *a = arp.data() + 14; wr16(a, 1); wr16(a + 2, 0x0800); a[4] = 6; a[5] = 4; wr16(a + 6, 1);
+    std::memcpy(a + 8, gmac, 6); wr32(a + 14, GIP); wr32(a + 24, GWIP);
+    send_eth(arp);
+    uint32_t isr1 = srv.mmio_r32(1, 0x060); if (isr1) srv.mmio_w32(1, 0x064, isr1);
+    uint16_t rxu0 = 0; srv.load(RX_U + 2, &rxu0, 2); assert(rxu0 == 0u);
+    const uint64_t SENT = 0x80500000ULL; uint8_t sbuf[256], chk[256]{}; std::memset(sbuf, 0xA5, 256);
+    srv.store(SENT, sbuf, 256);
+    VirtqDesc rd{SENT, 256, 2, 0}; srv.store(RX_D, &rd, 16);
+    uint16_t h0 = 0, a1 = 1; srv.store(RX_A + 4, &h0, 2); srv.store(RX_A + 2, &a1, 2);
+    dma_ops = 0; cnt_dma = true; uint64_t aw0 = srv.sim.ram.aw_accept_count;
+    srv.sim.pulse_cpu_rstn(8); srv.sim.tick_gbus(20); srv.sim.tick_cpu(20);
+    srv.pump(4000);
+    assert(srv.mmio_r32(1, 0x070) == 0u && srv.mmio_r32(0, 0x070) == 0u);
+    srv.mmio_w32(1, 0x030, 0); assert(srv.mmio_r32(1, 0x044) == 0u);
+    cnt_dma = false; srv.load(SENT, chk, 256);
+    assert(dma_ops == 0u && srv.sim.ram.aw_accept_count == aw0 && std::memcmp(chk, sbuf, 256) == 0 && srv.sim.dut->virtio_irq == 0u);
+    // Re-init Slot 1, post SENT, kick RX Q0: pre-reset buffered ARP reply must NOT leak.
+    init_net_slot();
+    srv.store(RX_D, &rd, 16); srv.store(RX_A + 4, &h0, 2); srv.store(RX_A + 2, &a1, 2);
+    srv.mmio_w32(1, 0x050, 0); srv.pump(2000);
+    srv.load(RX_U + 2, &rxu0, 2); srv.load(SENT, chk, 256);
+    assert(rxu0 == 0u && std::memcmp(chk, sbuf, 256) == 0 && (srv.sim.dut->virtio_irq & 2u) == 0u);
+  }
+  printf("[E2E-NET] DUAL-SLOT VIRTIO-BLK + VIRTIO-NET VERILATOR RTL E2E TEST PASSED!\n");
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
-  std::string e2e_sock, irq_fail_sock, r7_sock;
+  std::string e2e_sock, irq_fail_sock, r7_sock, net_sock;
+  uint16_t http_port = 0, udp_port = 0;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--e2e-sock" && i + 1 < argc) e2e_sock = argv[++i];
     else if (a == "--e2e-irq-fail-sock" && i + 1 < argc) irq_fail_sock = argv[++i];
     else if (a == "--e2e-r7-sock" && i + 1 < argc) r7_sock = argv[++i];
+    else if (a == "--e2e-net-sock" && i + 1 < argc) net_sock = argv[++i];
+    else if (a == "--net-http-port" && i + 1 < argc) http_port = uint16_t(std::strtoul(argv[++i], nullptr, 0));
+    else if (a == "--net-udp-port" && i + 1 < argc) udp_port = uint16_t(std::strtoul(argv[++i], nullptr, 0));
   }
   if (!e2e_sock.empty())      return run_e2e_server(e2e_sock);
   if (!irq_fail_sock.empty()) return run_e2e_irq_fail_server(irq_fail_sock);
   if (!r7_sock.empty())       return run_e2e_r7_server(r7_sock);
+  if (!net_sock.empty())      return run_e2e_net_server(net_sock, http_port, udp_port);
   run_unit_tests();
   return 0;
 }

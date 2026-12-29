@@ -16,3 +16,4 @@ uvhs/io/host/build/
 uvhs/io/host/tests/__pycache__/
 !uvhs/io/host/tests/
 !uvhs/io/host/tests/*.py
+!uvhs/io/host/tests/*.cpp

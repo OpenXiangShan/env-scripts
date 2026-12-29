@@ -101,8 +101,15 @@ $(BUILD_DIR)/uvhs_virtiod_uvhs: $(VIRTIO_SRCS) $(VIRTIO_HDRS) | $(BUILD_DIR)
 		$(VIRTIO_SRCS) -o $@ \
 		-L"$(GBUS_LIB_DIR)" -Wl,-rpath,"$(UVHS_RPATH)" $(SLIRP_RPATH) -luvgbus $(SLIRP_LIBS) $(LDFLAGS)
 
-test: native
+$(BUILD_DIR)/test_virtio_net: tests/test_virtio_net.cpp virtiod/virtio_net.cpp virtiod/virtio_gbus_client.cpp $(COMMON_SRCS) $(VIRTIO_HDRS) | $(BUILD_DIR)
+	@if [ "$(HAVE_LIBSLIRP)" = "1" ] && [ -z "$(strip $(SLIRP_LIBS))" ]; then \
+		echo "ERROR: HAVE_LIBSLIRP=1 but slirp was not found (install libslirp-dev or pass LIBSLIRP_PREFIX=<dir>)" >&2; exit 2; \
+	fi
+	$(CXX) $(CXXFLAGS) $(SLIRP_CFLAGS) -Icommon -Ivirtiod tests/test_virtio_net.cpp virtiod/virtio_net.cpp virtiod/virtio_gbus_client.cpp $(COMMON_SRCS) -o $@ $(SLIRP_RPATH) $(SLIRP_LIBS) $(LDFLAGS)
+
+test: native $(BUILD_DIR)/test_virtio_net
 	python3 tests/test_vuart_mux.py --bin-dir "$(CURDIR)/$(BUILD_DIR)"
+	"$(CURDIR)/$(BUILD_DIR)/test_virtio_net"
 
 clean:
 	rm -rf $(BUILD_DIR)
