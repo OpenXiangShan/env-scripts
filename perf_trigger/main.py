@@ -14,7 +14,7 @@ import time
 
 from modules.gcpt import GCPT
 from modules.lock import Heartbeat, FakeLock
-from modules.server import Server, path_for_numa
+from modules.server import MIN_ALLOC_CORES, Server, path_for_numa
 from modules.spec import Spec, get_benchmarks, get_int_benchmarks, get_fp_benchmarks
 from modules.types import EmuConfig, FreeCoreInfo
 from modules.tracker import Tracker
@@ -64,6 +64,7 @@ SERVER_POOL = [
 ]
 
 HEARTBEAT_INTERVAL = 60
+FREE_CORE_CACHE_TTL = 50
 PROFILE_DIR = Path(__file__).parent / "profile" / "data"
 
 RETRY_LIMIT = 3
@@ -293,6 +294,9 @@ class XiangShan:
         )
         unassigned_checkpoints = self.checkpoints.copy()
         pending_count = 0
+        free_server: Server | None = None
+        free_cores = FreeCoreInfo.none()
+        cached_timestamp = 0.0
 
         def poll_servers() -> bool:
             nonlocal pending_count
@@ -351,6 +355,7 @@ class XiangShan:
             return pending
 
         def assign(gcpt: GCPT) -> None:
+            nonlocal free_server, free_cores, cached_timestamp
             # check state from disk
             state = gcpt.refresh_state()
             if emu_config.dry_run:
@@ -381,26 +386,32 @@ class XiangShan:
                 # check completion
                 poll_servers()
 
-                # limit parallelism
-                if pending_count >= parallel:
-                    self.tracker.debug(
-                        "Parallel limit (%d) exceeded, waiting for 60 seconds...",
+                if (
+                    time.monotonic() > cached_timestamp + FREE_CORE_CACHE_TTL
+                    or free_cores.num() < emu_config.threads
+                ):
+                    free_cores = FreeCoreInfo.none()
+
+                if not free_cores.free:
+                    # Check parallelism only before allocating a new batch.
+                    batch_tasks = min(
+                        max(MIN_ALLOC_CORES // emu_config.threads, 1),
+                        len(unassigned_checkpoints) + 1,  # include current checkpoint
                         parallel,
                     )
-                    time.sleep(60)
-                    continue
+                    if pending_count > parallel - batch_tasks:
+                        self.tracker.debug(
+                            "Not enough parallel slots "
+                            "(%d pending, %d needed, limit %d), "
+                            "waiting for 60 seconds...",
+                            pending_count,
+                            batch_tasks,
+                            parallel,
+                        )
+                        time.sleep(60)
+                        continue
 
-                # assign task to the first available server
-                free_server = None
-                free_cores = FreeCoreInfo.none()
-                # check if a server has enough cached free core
-                for server in self.servers:
-                    free_cores = server.get_cached_free_cores(emu_config.threads)
-                    if free_cores.free:
-                        free_server = server
-                        break
-                # no, check if a server can alloc enough free core
-                else:
+                    free_server = None
                     for server in self.servers:
                         free_cores = server.get_free_cores(emu_config.threads)
                         if free_cores.free:
@@ -408,6 +419,7 @@ class XiangShan:
                                 f"Allocated free cores {free_cores.start}-{free_cores.end} on numa node ${free_cores.mem_node} ({free_cores.total} in total)"
                             )
                             free_server = server
+                            cached_timestamp = time.monotonic()
                             break
                 # still no, wait and retry
                 if free_server is None:
@@ -416,7 +428,7 @@ class XiangShan:
                     continue
 
                 # start job
-                free_server.run_gcpt(gcpt, emu_config, free_cores)
+                free_cores = free_server.run_gcpt(gcpt, emu_config, free_cores)
                 # shuffle for load balancing
                 random.shuffle(self.servers)
                 assigned = True

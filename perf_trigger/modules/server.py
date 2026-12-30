@@ -68,10 +68,6 @@ class Server:
         self.emu_path = emu_path
         self.nemu_so_path = nemu_so_path
         self.pending_task: list[PendingTask] = []
-        self.cached_free_info: FreeCoreInfo = FreeCoreInfo(
-            free=False, mem_node=0, start=0, end=0, total=0
-        )
-        self.cached_timestamp: float = 0.0
         self.tracker = tracker
         self.numa_copy = numa_copy
 
@@ -80,19 +76,6 @@ class Server:
 
     def self_test(self) -> bool:
         return self.run(["hostname"]).wait() == 0
-
-    def has_cached_free_core(self, threads: int) -> bool:
-        return (
-            time.monotonic() <= self.cached_timestamp + 50
-            and self.cached_free_info.free
-            and self.cached_free_info.num() >= threads
-        )
-
-    def get_cached_free_cores(self, threads: int) -> FreeCoreInfo:
-        # if we have enough cached free cores, split and return
-        if self.has_cached_free_core(threads):
-            return self.cached_free_info.split(threads)
-        return FreeCoreInfo.none()
 
     def __detect_free_core_script(self) -> None:
         # check if script path exists on remote server, if true, use it to get free cores, otherwise fallback to inline script
@@ -175,15 +158,15 @@ class Server:
             total=int(result.group(5)),
         )
 
-        # if we got more than needed, cache the remaining cores
-        if info.free and MIN_ALLOC_CORES > threads:
-            self.cached_timestamp = time.monotonic()
-            self.cached_free_info = info
-            info = self.cached_free_info.split(threads)
-
         # there is already a pending task using the same free cores, it may not started properly yet
         # return not free in this case, let higher level wait and retry
-        if any(info == pending.free for pending in self.pending_task):
+        if any(
+            pending.free.free
+            and info.mem_node == pending.free.mem_node
+            and info.start <= pending.free.end
+            and pending.free.start <= info.end
+            for pending in self.pending_task
+        ):
             info.free = False
 
         return info
@@ -381,7 +364,10 @@ class Server:
         gcpt: GCPT,
         emu_config: EmuConfig,
         free_cores: FreeCoreInfo,
-    ):
+    ) -> FreeCoreInfo:
+        task_cores = free_cores.split(emu_config.threads)
+        if not task_cores.free:
+            raise ValueError("Not enough free cores to run checkpoint")
         gcpt.result_path.mkdir(parents=True, exist_ok=True)
 
         # find binary
@@ -394,15 +380,15 @@ class Server:
                     [
                         "numactl",
                         "-m",
-                        str(free_cores.mem_node),
+                        str(task_cores.mem_node),
                         "-C",
-                        f"{free_cores.start}-{free_cores.end}",
+                        f"{task_cores.start}-{task_cores.end}",
                     ]
                     if emu_config.with_numactl
                     else []
                 )
                 + [
-                    str(self.__path_for_numa(self.emu_path, free_cores.mem_node)),
+                    str(self.__path_for_numa(self.emu_path, task_cores.mem_node)),
                     "-W",
                     str(emu_config.warmup) if not emu_config.dry_run else "1000",
                     "-I",
@@ -416,7 +402,7 @@ class Server:
                     [
                         "--diff",
                         str(
-                            self.__path_for_numa(self.nemu_so_path, free_cores.mem_node)
+                            self.__path_for_numa(self.nemu_so_path, task_cores.mem_node)
                         ),
                     ]
                     if self.nemu_so_path
@@ -466,7 +452,7 @@ class Server:
                     PendingTask(
                         proc=p,
                         name=str(gcpt),
-                        free=free_cores,
+                        free=task_cores,
                         command=tuple(run_cmd),
                         stdout_path=gcpt.stdout_path,
                         stderr_path=gcpt.stderr_path,
@@ -478,7 +464,8 @@ class Server:
                 if interrupted:
                     signal.raise_signal(signal.SIGINT)
         self.tracker.info("Started %s on %s", gcpt, self.hostname)
-        self.tracker.debug("  on core %d-%d", free_cores.start, free_cores.end)
+        self.tracker.debug("  on core %d-%d", task_cores.start, task_cores.end)
+        return free_cores
 
     @staticmethod
     def stop_all(servers: list["Server"]) -> None:
