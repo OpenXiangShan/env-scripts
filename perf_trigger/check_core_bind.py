@@ -13,7 +13,7 @@ def main():
     tasks_by_core = {core: [] for core in sorted(get_physical_cores())}
     now = time.time()
 
-    for proc in iter_bound_processes():
+    for proc, affinity in iter_bound_processes():
         try:
             details = proc.as_dict(attrs=["username", "create_time"])
         except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -27,7 +27,7 @@ def main():
             details.get("username") or "?",
             elapsed,
         )
-        for core in proc.info["cpu_affinity"]:
+        for core in affinity:
             if core in tasks_by_core:
                 tasks_by_core[core].append(task)
 
