@@ -73,13 +73,28 @@ if {[llength $ddr_ui_clock_pin] != 1} {
 }
 create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
 
-foreach {clock_name master_name cell_name} {
-    SOC_GATED_CLK CPU_CLK_IN core_def/SOC_CLK_CTRL_UVin_bufgce_1
-    RTC_GATED_CLK TMCLK      core_def/RTC_CLK_CTRL_UVin_bufgce_1
+foreach {clock_name master_name cell_candidates} {
+    SOC_GATED_CLK CPU_CLK_IN {
+        core_def/U_CPU_TOP/u_difftest_ctrl/SOC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/SOC_CLK_CTRL_UVin_bufgce_1
+    }
+    RTC_GATED_CLK TMCLK {
+        core_def/U_CPU_TOP/u_difftest_ctrl/RTC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/RTC_CLK_CTRL_UVin_bufgce_1
+    }
 } {
     set master_clock [get_clocks -quiet $master_name]
-    set input_pin [get_pins -quiet ${cell_name}/I]
-    set output_pin [get_pins -quiet ${cell_name}/O]
+    set input_pin {}
+    set output_pin {}
+    foreach cell_name $cell_candidates {
+        set cand_in [get_pins -quiet ${cell_name}/I]
+        set cand_out [get_pins -quiet ${cell_name}/O]
+        if {[llength $cand_in] || [llength $cand_out]} {
+            set input_pin $cand_in
+            set output_pin $cand_out
+            break
+        }
+    }
     if {![llength $input_pin] && ![llength $output_pin]} {
         puts "INFO: skip optimized-away generated clock $clock_name"
         continue

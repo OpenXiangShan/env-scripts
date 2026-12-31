@@ -124,9 +124,6 @@ foreach reset_port {rstn_sw6 rstn_sw5 rstn_sw4} {
 
 uvhs::import_blackbox blk_mem_gen_0 ./rtl/soc/blk_mem_gen_0.dcp
 uvhs::import_blackbox AXI_bridge ./rtl/soc/AXI_bridge.dcp
-# data_bridge is instantiated in every DiffTest build; only the physical XDMA
-# endpoint depends on the host mode.
-uvhs::import_blackbox data_bridge ./rtl/soc/data_bridge.dcp
 if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
     uvhs::import_blackbox xdma_ep ./rtl/device/pcie/xdma_ep.dcp
 } else {

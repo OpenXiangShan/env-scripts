@@ -93,9 +93,9 @@ foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
     RTC_GATED_CLK TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
 } {
     set fpga_diff_gate_input [get_pins -hierarchical -quiet -filter \
-        "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/I"]
+        "NAME =~ */UV_REPLICATED_CLOCKCONE/*${fpga_diff_gate}/I"]
     set fpga_diff_gate_output [get_pins -hierarchical -quiet -filter \
-        "NAME =~ */UV_REPLICATED_CLOCKCONE/${fpga_diff_gate}/O"]
+        "NAME =~ */UV_REPLICATED_CLOCKCONE/*${fpga_diff_gate}/O"]
     if {![llength $fpga_diff_gate_input] && ![llength $fpga_diff_gate_output]} {
         continue
     }

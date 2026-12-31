@@ -167,8 +167,6 @@ foreach cpu_candidate $cpu_candidates {
     set cpu_hit "yes"
   }
 }
-# Legacy generated lists predate DMA capability metadata and expose DMA ports.
-set cpu_files_has_dma 1
 set rtl_include_files [list]
 set rtl_include_dirs [list]
 if {[string equal $cpu_hit "no"]} {
@@ -177,6 +175,19 @@ if {[string equal $cpu_hit "no"]} {
 } else {
   source $cpu_files_tcl
 }
+
+set cpu_files_has_fpga_top 0
+foreach f $cpu_files {
+  if {[file tail $f] eq "FpgaTop.sv"} {
+    set cpu_files_has_fpga_top 1
+    break
+  }
+}
+if {!$cpu_files_has_fpga_top} {
+  puts "ERROR: Chisel-generated FpgaTop.sv not found in cpu_files (generate with DifftestModule.fpgaTop)"
+  return 1
+}
+puts "INFO: using Chisel-generated FpgaTop from cpu_files"
 
 foreach rtl_include_dir $rtl_include_dirs {
   fpga_append_unique include_dirs $rtl_include_dir
@@ -245,12 +256,6 @@ set_property -name "top_auto_set" -value "0" -objects $obj
 if {$no_diff} {
     fpga_append_unique defines "NO_DIFF"
     puts "INFO: standalone CPU RTL selected; DiffTest and XDMA are disabled"
-}
-if {$cpu_files_has_dma} {
-    fpga_append_unique defines "CONFIG_SIMTOP_HAS_DMA"
-    puts "INFO: SimTop DMA ports detected"
-} else {
-    puts "INFO: SimTop DMA ports not present; wrapper DMA is tied off"
 }
 if {!$no_diff} {
   set xdma_pcie_lanes 4
@@ -340,7 +345,6 @@ if { [info exists vivado_version] } {
 source "$tcl_dir/common/jtag_ddr_subsys.tcl"
 
 # Create IP for Debug
-# source "$tcl_dir/ahblite_axi_bridge_0.tcl"
 source "$shared_tcl_dir/common/blk_mem_gen_0.tcl"
 source "$tcl_dir/common/vio_0.tcl"
 if {!$no_diff} {
@@ -349,14 +353,6 @@ if {!$no_diff} {
   puts "INFO: NO_DIFF=1; skipping xdma_ep IP"
 }
 source "$shared_tcl_dir/common/AXI_bridge.tcl"
-if {!$no_diff} {
-  source "$shared_tcl_dir/common/data_bridge.tcl"
-} else {
-  puts "INFO: NO_DIFF=1; skipping PCIe/DMA data_bridge IP"
-}
-# source "$tcl_dir/pcie4c_uscale_plus_0.tcl"
-# source "$tcl_dir/pcie_axi_axis_bd.tcl"
-# source "$tcl_dir/axi_interconnect_0.tcl"
 
 # Create 'synth_1' run (if not found)
 if {[string equal [get_runs -quiet synth_1] ""]} {

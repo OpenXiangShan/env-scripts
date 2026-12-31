@@ -18,20 +18,20 @@ set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
 # chi_openllc_opt. Keep the variable root separate from the shared memory path
 # so one partition script works for either netlist and rejects an ambiguous one.
 set uvhs_memory_root_names {
-    core_def/U_CPU_TOP/u_XSTop/soc/chi_extllc_opt
-    core_def/U_CPU_TOP/u_XSTop/soc/chi_openllc_opt
+    core_def/U_CPU_TOP/cpu/chi_extllc_opt
+    core_def/U_CPU_TOP/cpu/chi_openllc_opt
 }
 if {$uvhs_hostif eq "GBUS"} {
-    lappend uvhs_memory_root_names core_def/U_CPU_TOP/u_XSTop/soc/l3cacheOpt
+    lappend uvhs_memory_root_names core_def/U_CPU_TOP/cpu/l3cacheOpt
 }
 # These blocks are shared memory-path siblings of either LLC root.
 set uvhs_memory_path_names {
-    core_def/U_CPU_TOP/u_XSTop/soc/imsic_bus_tops
-    core_def/U_CPU_TOP/u_XSTop/soc/widget
-    core_def/U_CPU_TOP/u_XSTop/soc/fragmenter
-    core_def/U_CPU_TOP/u_XSTop/soc/tl2axi4
-    core_def/U_CPU_TOP/u_XSTop/soc/axi4yank
-    core_def/U_CPU_TOP/u_XSTop/soc/axi4buf
+    core_def/U_CPU_TOP/cpu/imsic_bus_tops
+    core_def/U_CPU_TOP/cpu/widget
+    core_def/U_CPU_TOP/cpu/fragmenter
+    core_def/U_CPU_TOP/cpu/tl2axi4
+    core_def/U_CPU_TOP/cpu/axi4yank
+    core_def/U_CPU_TOP/cpu/axi4buf
 }
 proc uvhs_existing_cells {names} {
     set cells {}
@@ -47,7 +47,7 @@ proc uvhs_existing_cells {names} {
     }
     return $cells
 }
-set uvhs_nocmisc_path core_def/U_CPU_TOP/u_XSTop/soc/nocMisc
+set uvhs_nocmisc_path core_def/U_CPU_TOP/cpu/nocMisc
 set uvhs_nocmisc_f0_anchors {
     xbar_1
     xbar_2
@@ -71,12 +71,15 @@ set uvhs_config_path_names {
     core_def/u_rom
 }
 set uvhs_host_path_names {
-    core_def/U_CPU_TOP/u_XSTop/soc/core_with_l2
-    core_def/U_CPU_TOP/u_XSTop/endpoint
-    core_def/U_CPU_TOP/u_XSTop/difftest_cfg
-    core_def/U_CPU_TOP/u_XSTop/difftest_host
-    core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
-    core_def/U_CPU_TOP/u_XSTop/soc/time_sink
+    core_def/U_CPU_TOP/cpu/core_with_l2
+    core_def/U_CPU_TOP/endpoint
+    core_def/U_CPU_TOP/difftest_cfg
+    core_def/U_CPU_TOP/difftest_host
+    core_def/U_CPU_TOP/difftest_memCtrl
+    core_def/U_CPU_TOP/cpu/time_sink
+}
+set uvhs_optional_host_path_names {
+    core_def/U_CPU_TOP/u_difftest_ctrl
 }
 if {$uvhs_hostif eq "XDMA"} {
     lappend uvhs_host_path_names core_def/xdma_ep_i
@@ -98,7 +101,7 @@ if {$uvhs_hostif eq "XDMA"} {
 } else {
     error "unsupported DIFFTEST_HOSTIF: $uvhs_hostif"
 }
-set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/u_XSTop}]
+set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/cpu/core_with_l2}]
 if {[llength $uvhs_xiangshan_cell] == 1} {
     set uvhs_nocmisc_prefix ${uvhs_nocmisc_path}/
     set uvhs_nocmisc_direct_cells {}
@@ -209,6 +212,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         }
     }
     set uvhs_host_path_cells [concat $uvhs_host_path_cells \
+        [uvhs_existing_cells $uvhs_optional_host_path_names] \
         $uvhs_nocmisc_f2_cells]
     set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_memory_path_cells \
         $uvhs_config_path_cells]
@@ -281,7 +285,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         puts "INFO: constrain DiffTest clock enable to direct b0.f2-b0.f0 route"
     }
 
-    set uvhs_syscnt_path core_def/U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt
+    set uvhs_syscnt_path core_def/U_CPU_TOP/cpu/nocMisc/syscnt
     set uvhs_syscnt_time_nets [concat \
         [get_nets -quiet ${uvhs_syscnt_path}/time_0*] \
         [get_nets -quiet ${uvhs_syscnt_path}/time_en]]
@@ -302,6 +306,7 @@ unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector uvhs_flash_gbus_cell \
     uvhs_memory_root_cells uvhs_memory_path_names uvhs_memory_path_cells \
     uvhs_config_path_names uvhs_config_path_cells \
     uvhs_host_path_names uvhs_host_path_cells \
+    uvhs_optional_host_path_names \
     uvhs_gbus_host_path_names uvhs_gbus_host_path_name \
     uvhs_gbus_host_path_cell uvhs_gbus_host_cells uvhs_missing_gbus_host_cells \
     uvhs_hostif \
