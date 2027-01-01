@@ -4,6 +4,31 @@
 
 namespace eval uvhs::board {}
 
+proc uvhs::board::uvhs_cpu_child_cells {args} {
+    set prefix core_def/U_CPU_TOP/cpu/
+    set cells {}
+    foreach pattern $args {
+        set direct [uvhs::direct_child_cells $prefix $pattern]
+        set flat [get_cells -quiet ${prefix}${pattern}_UVin_*]
+        lappend cells {*}[lsort -unique [concat $direct $flat]]
+    }
+    return $cells
+}
+
+# A flattened controller needs all its cells; reset chains need an exact FF count.
+proc uvhs::board::uvhs_hier_or_regs {path {count 0} {flat_path ""}} {
+    set cells [get_cells -quiet $path]
+    if {[llength $cells] == 1} { return $cells }
+    if {$flat_path eq ""} { set flat_path $path }
+    set pattern ${flat_path}_UVin_*
+    if {$count} { append pattern _reg* }
+    set cells [get_cells -quiet $pattern]
+    if {![llength $cells] || ($count && [llength $cells] != $count)} {
+        error "missing $path or wrong flattened cell count for $pattern: got [llength $cells]"
+    }
+    return $cells
+}
+
 proc uvhs::board::partition {uvhs_ddr_cell} {
     if {$uvhs_ddr_cell eq ""} {
         error "expected one UVHS DUT DDR instance"
@@ -17,6 +42,7 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
     set uvhs_no_diff [dict get $cfg no_diff]
     set uvhs_hostif [dict get $cfg hostif]
     set uvhs_use_gbus_host [dict get $cfg use_gbus_host]
+    set uvhs_async_soc [expr {[uvhs::env_or_default UVHS_ASYNC_SOC 0] eq "1"}]
 
     # The LLC wrapper name depends on the XiangShan configuration: external-LLC
     # builds instantiate chi_extllc_opt, while the default OpenLLC build uses
@@ -56,6 +82,11 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         syscnt
         time_source
     }
+    if {$uvhs_async_soc} {
+        # Keep the RTC->SoC timer queue on F0 and the SoC->core CLINT queue on F2.
+        lappend uvhs_nocmisc_f0_anchors syscnt timer_time_source timer_time_sink
+        set uvhs_nocmisc_f2_children {}
+    }
     set uvhs_config_path_names $uvhs::config_path_names
     set uvhs_host_path_names {
         core_def/U_CPU_TOP/cpu/core_with_l2
@@ -67,9 +98,14 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         lappend uvhs_host_path_names \
             core_def/U_CPU_TOP/endpoint \
             core_def/U_CPU_TOP/difftest_cfg \
-            core_def/U_CPU_TOP/difftest_host \
-            core_def/U_CPU_TOP/difftest_memCtrl
-        lappend uvhs_optional_host_path_names core_def/U_CPU_TOP/u_difftest_ctrl
+            core_def/U_CPU_TOP/difftest_host
+        if {$uvhs_async_soc} {
+            lappend uvhs_host_path_names core_def/U_CPU_TOP/cpu/clint_time_source \
+                core_def/U_CPU_TOP/difftest_memCtrl/h2c
+        } else {
+            lappend uvhs_host_path_names core_def/U_CPU_TOP/difftest_memCtrl
+            lappend uvhs_optional_host_path_names core_def/U_CPU_TOP/u_difftest_ctrl
+        }
         if {$uvhs_hostif eq "XDMA"} {
             lappend uvhs_host_path_names core_def/xdma_ep_i
         } elseif {$uvhs_hostif eq "GBUS"} {
@@ -116,18 +152,8 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
     set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/cpu/core_with_l2}]
     if {[llength $uvhs_xiangshan_cell] == 1} {
         set uvhs_nocmisc_prefix ${uvhs_nocmisc_path}/
-        set uvhs_nocmisc_direct_cells {}
-        foreach uvhs_nocmisc_cell \
-                [get_cells -quiet ${uvhs_nocmisc_prefix}* -filter !is_leaf] {
-            set uvhs_nocmisc_relative [string range $uvhs_nocmisc_cell \
-                [string length $uvhs_nocmisc_prefix] end]
-            if {$uvhs_nocmisc_relative ne "" &&
-                    [string first / $uvhs_nocmisc_relative] == -1} {
-                lappend uvhs_nocmisc_direct_cells $uvhs_nocmisc_cell
-            }
-        }
         set uvhs_nocmisc_direct_cells \
-            [lsort -unique $uvhs_nocmisc_direct_cells]
+            [uvhs::direct_child_cells $uvhs_nocmisc_prefix * {-filter !is_leaf}]
         if {![llength $uvhs_nocmisc_direct_cells]} {
             if {$uvhs_use_gbus_host} {
                 puts "WARNING: no direct nocMisc children found; skip nocMisc sub-partition"
@@ -206,8 +232,82 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
                     [llength $uvhs_host_path_cells]]
             }
         }
-        set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
-            $uvhs_nocmisc_f0_cells]
+        if {$uvhs_async_soc} {
+            set uvhs_cpu_prefix core_def/U_CPU_TOP/cpu/
+            set uvhs_core_count 0
+            foreach {pattern target} {
+                core_with_l2*                    uvhs_host_path_cells
+                imsic_bus_tops*                  uvhs_memory_path_cells
+                downstreamCHI_chi_async_source_* uvhs_host_path_cells
+                downstreamCHI_chi_async_sink_*   uvhs_host_path_cells
+            } {
+                set cells [uvhs::direct_child_cells $uvhs_cpu_prefix $pattern {-filter !is_leaf}]
+                if {$pattern eq "core_with_l2*"} { set uvhs_core_count [llength $cells] }
+                if {!$uvhs_core_count || [llength $cells] != $uvhs_core_count} {
+                    error "missing or mismatched async-SoC tiles: cores=$uvhs_core_count $pattern=[llength $cells]"
+                }
+                foreach cell $cells {
+                    if {$cell ni [set $target]} { lappend $target $cell }
+                }
+            }
+
+            # Keep the clock gates, StableUIntCDC blocks and CPU_CLK_IN glue on F2.
+            foreach inst {u_difftest_ctrl difftest_commandCDC difftest_statusCDC} {
+                lappend uvhs_host_path_cells {*}[uvhs_hier_or_regs core_def/U_CPU_TOP/$inst]
+            }
+            lappend uvhs_host_path_cells {*}[get_cells -quiet {
+                core_def/U_CPU_TOP/difftest_cfgResetActive*
+                core_def/U_CPU_TOP/difftest_memInitEpoch*
+                core_def/U_CPU_TOP/difftest_memH2CEpoch*
+            }]
+            set mem_reset [get_cells -quiet core_def/U_CPU_TOP/difftest_memResetSync_*_reg*]
+            if {[llength $mem_reset] != 3} {
+                error "expected 3 difftest_memResetSync registers on b0.f2, got [llength $mem_reset]"
+            }
+            lappend uvhs_host_path_cells {*}$mem_reset
+
+            # Older tiles may keep these CDCs inside core_with_l2 instead.
+            lappend uvhs_host_path_cells {*}[uvhs_cpu_child_cells core_int_cdc_* core_imsic_cdc_*]
+            lappend uvhs_memory_path_cells {*}[uvhs_cpu_child_cells soc_hart_reset_cdc_* soc_beu_cdc_*]
+            set bridges [uvhs_cpu_child_cells msi_async_bridge_* teemsi_async_bridge_*]
+            if {[llength $bridges]} {
+                set resets [uvhs_cpu_child_cells msiSrcResetOpt_msi_src_reset_sync_* msi_src_reset_sync_*]
+                if {![llength $resets]} {
+                    error "found MSI/TEE-MSI async bridge without MSI source reset sync cells on b0.f2"
+                }
+                lappend uvhs_host_path_cells {*}$bridges {*}$resets
+                puts "INFO: anchored MSI/TEE-MSI async bridges and reset syncs on b0.f2"
+            }
+            set resets [uvhs_cpu_child_cells core_reset_sync_*]
+            if {![llength $resets]} { set resets [uvhs_cpu_child_cells resetGen*] }
+            lappend uvhs_host_path_cells {*}$resets
+
+            # Anchor the whole slow SoC hierarchy, including direct logic between
+            # its children, so the partitioner cannot route local paths via F2.
+            set uvhs_nocmisc_root [get_cells -quiet $uvhs_nocmisc_path]
+            if {[llength $uvhs_nocmisc_root] != 1} {
+                error "expected one nocMisc root, got [llength $uvhs_nocmisc_root]"
+            }
+            lappend uvhs_memory_path_cells [lindex $uvhs_nocmisc_root 0]
+            foreach domain {sysclk devclk} {
+                lappend uvhs_config_path_cells {*}[uvhs_hier_or_regs \
+                    core_def/xilnx_crg/${domain}_rstn 4 core_def/xilnx_crg_UVin_${domain}_rstn]
+            }
+            lappend uvhs_config_path_cells {*}[uvhs_hier_or_regs core_def/U_CPU_TOP/inter_llc_rstn_sync 2]
+
+            # Leave h2c with the host on F2 and keep the wide DDR AXI path local to F0.
+            set memctrl_f0 {}
+            foreach cell [uvhs::direct_child_cells core_def/U_CPU_TOP/difftest_memCtrl/] {
+                if {[file tail $cell] ne "h2c"} { lappend memctrl_f0 $cell }
+            }
+            if {![llength $memctrl_f0]} {
+                error "expected non-h2c direct cells below difftest_memCtrl for b0.f0 placement"
+            }
+            lappend uvhs_memory_path_cells {*}$memctrl_f0
+        } else {
+            set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
+                $uvhs_nocmisc_f0_cells]
+        }
         set uvhs_host_path_cells [concat $uvhs_host_path_cells \
             [uvhs::existing_cells $uvhs_optional_host_path_names] \
             $uvhs_nocmisc_f2_cells]
@@ -220,10 +320,17 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         puts "INFO: nocMisc direct children on b0.f0: $uvhs_nocmisc_f0_names"
         puts "INFO: nocMisc direct children on b0.f2: $uvhs_nocmisc_f2_names"
         puts "INFO: constrain XiangShan host path to b0.f2: $uvhs_host_path_cells"
-        puts "INFO: keep the complete timer on b0.f0 and the RTC CDC path on b0.f2"
+        if {$uvhs_async_soc} {
+            puts "INFO: keep the timer and RTC->SoC CDC queue on b0.f0 and SoC->core CLINT CDC queue on b0.f2"
+        } else {
+            puts "INFO: keep the complete timer on b0.f0 and the RTC CDC path on b0.f2"
+        }
     } elseif {[llength $uvhs_xiangshan_cell]} {
         error "expected at most one XiangShan top cell, got [llength $uvhs_xiangshan_cell]"
     } else {
+        if {$uvhs_async_soc} {
+            error "UVHS_ASYNC_SOC=1 requires XiangShan tile cell core_def/U_CPU_TOP/cpu/core_with_l2"
+        }
         puts "INFO: skip XiangShan partition constraints for this CPU"
         set uvhs_config_path_cells [uvhs::existing_cells $uvhs_config_path_names]
         set uvhs_flash_gbus_cell [get_cells -quiet {core_def/U_UVHS_FLASH_GBUS}]
@@ -255,6 +362,21 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
     }
 
     if {[llength $uvhs_xiangshan_cell] == 1} {
+        if {$uvhs_async_soc} {
+            set llc_enable_net [get_nets -quiet core_def/llc_clock_gate_enable]
+            if {[llength $llc_enable_net] != 1} {
+                set ddr_enable_pin [get_pins -quiet core_def/U_UVHS_UVW_AXI4_TO_DDR4/ddr4ip_dut_axi_aclk_en]
+                if {[llength $ddr_enable_pin] == 1} {
+                    set llc_enable_net [get_nets -quiet -of_objects $ddr_enable_pin]
+                }
+            }
+            if {[llength $llc_enable_net] != 1} {
+                error "expected one LLC clock-enable net, got [llength $llc_enable_net]"
+            }
+            assign_route -signals $llc_enable_net -path {b0.f2 b0.f0}
+            puts "INFO: constrain LLC clock enable to direct b0.f2-b0.f0 route"
+            return f0
+        }
         if {!$uvhs_no_diff} {
             set uvhs_clock_enable_net \
                 [get_nets -quiet {core_def/difftest_clock_gate_enable}]

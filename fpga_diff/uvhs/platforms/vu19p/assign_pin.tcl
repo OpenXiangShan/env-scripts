@@ -74,6 +74,11 @@ assign_pin -port [pin_name $top clk8_p] -fpga b0.f2 -pin G36
 assign_pin -port [pin_name $top clk8_n] -fpga b0.f2 -pin F36
 assign_pin -port [pin_name $top clk5_p] -fpga b0.f2 -pin AW17
 assign_pin -port [pin_name $top clk5_n] -fpga b0.f2 -pin AY17
+if {[uvhs::env_or_default UVHS_ASYNC_SOC 0] eq "1"} {
+    # U2 PLL3 GCLK15 on F2 drives the dedicated asynchronous SoC/LLC clock.
+    assign_pin -port [pin_name $top llc_clk_p] -fpga b0.f2 -pin Y15
+    assign_pin -port [pin_name $top llc_clk_n] -fpga b0.f2 -pin Y14
+}
 
 # The physical XDMA PCIe ports exist only in XDMA DiffTest mode; GBus and
 # NO_DIFF omit XS_XDMA_EP and do not declare them.

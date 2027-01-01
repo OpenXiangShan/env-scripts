@@ -19,7 +19,11 @@ set fpga_diff_hostif [dict get $fpga_diff_cfg hostif]
 set fpga_diff_no_diff [dict get $fpga_diff_cfg no_diff]
 set fpga_diff_use_gbus_host [dict get $fpga_diff_cfg use_gbus_host]
 
-create_clock -name TMCLK -period 1000 [get_ports [fpga_diff_top_port clk8_p]]
+lassign [uvhs::validate_async_soc_env $fpga_diff_cfg] \
+    fpga_diff_async_soc fpga_diff_cpu_period fpga_diff_tmclk_ratio
+set fpga_diff_tmclk_period [expr {min(1000, $fpga_diff_cpu_period * $fpga_diff_tmclk_ratio)}]
+
+create_clock -name TMCLK -period $fpga_diff_tmclk_period [get_ports [fpga_diff_top_port clk8_p]]
 if {$fpga_diff_platform eq "VP1902"} {
     if {$fpga_diff_use_gbus_host} {
         create_clock -name GBUS_HOST_CLK -period $uvhs::gbus_host_clk_period_ns [get_ports [fpga_diff_top_port clk7_p]]
@@ -27,7 +31,10 @@ if {$fpga_diff_platform eq "VP1902"} {
 } else {
     create_clock -name ddr_ref_clk -period 12.5 [get_ports [fpga_diff_top_port clk7_p]]
 }
-create_clock -name CPU_CLK_IN -period 40 [get_ports [fpga_diff_top_port clk5_p]]
+create_clock -name CPU_CLK_IN -period $fpga_diff_cpu_period [get_ports [fpga_diff_top_port clk5_p]]
+if {$fpga_diff_async_soc} {
+    create_clock -name LLC_CLK_IN -period 100 [get_ports [fpga_diff_top_port llc_clk_p]]
+}
 create_clock -name UART_CLK_IN -period 20 [get_ports [fpga_diff_top_port clk6_p]]
 if {$fpga_diff_platform ne "VP1902"} {
     create_clock -name jtag_vclk -period 83.333 [get_ports [fpga_diff_top_port JTAG_TCK]]
@@ -41,7 +48,7 @@ if {!$fpga_diff_no_diff && $fpga_diff_hostif eq "XDMA"} {
 
 proc fpga_diff_set_async_clock_groups {} {
     set groups [list]
-    foreach clock {TMCLK CPU_CLK_IN UART_CLK_IN jtag_vclk} {
+    foreach clock {TMCLK CPU_CLK_IN UART_CLK_IN jtag_vclk LLC_CLK_IN} {
         set clks [get_clocks -quiet -include_generated_clocks $clock]
         if {[llength $clks]} {
             lappend groups -group $clks

@@ -15,6 +15,41 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fpga_diff_dir=$(cd -- "$script_dir/.." && pwd)
 source "$script_dir/rtl_filelist_lib.sh"
 
+# Keep RTL_INCLUDE separate for emission, but search it after the core RTL.
+collect_rtl_files() {
+  local root=$1 exclude=$2 output=$3
+  find "$root" -path "$exclude" -prune -o \
+    -type f \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
+    -print | LC_ALL=C sort > "$output"
+  cp "$output" "$output.all"
+  if ((${#rtl_flist_files[@]})); then
+    printf '%s\n' "${rtl_flist_files[@]}" >> "$output.all"
+  fi
+}
+
+module_has_port() {
+  local file=$1 module_name=$2 port_name=$3
+  [[ -f $file ]] || return 1
+  awk -v mod="$module_name" -v port="$port_name" '
+    !in_mod && $0 ~ "^[[:space:]]*module[[:space:]]+" mod "([[:space:]#(]|$)" { in_mod = 1 }
+    in_mod && $0 ~ ("(^|[^A-Za-z0-9_])" port "([^A-Za-z0-9_]|$)") { found = 1; exit 0 }
+    in_mod && $0 ~ /\);/ { exit 1 }
+    END { exit(found ? 0 : 1) }
+  ' "$file"
+}
+
+find_module_in_filelist() {
+  local module_name=$1 list_file=$2 source_file
+  while IFS= read -r source_file; do
+    [[ $source_file != +* && -f $source_file ]] || continue
+    if grep -Eq "^[[:space:]]*module[[:space:]]+$module_name([[:space:]#(]|$)" "$source_file"; then
+      printf '%s\n' "$source_file"
+      return 0
+    fi
+  done < "$list_file"
+  return 1
+}
+
 find_difftest_vsrc() {
   local core_dir=$1
   local subdir=$2
@@ -47,9 +82,12 @@ generate_vivado_filelist() {
 
   tmp_dir=$(mktemp -d)
   trap 'rm -rf "$tmp_dir"' RETURN
-  find "$core_dir" -path "$core_dir/rtl/verification" -prune -o \
-    -type f \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
-    -print | LC_ALL=C sort > "$tmp_dir/cpu_files"
+  collect_rtl_files "$core_dir" "$core_dir/rtl/verification" "$tmp_dir/cpu_files"
+  local top_file
+  if top_file=$(find_module_in_filelist FpgaTop "$tmp_dir/cpu_files.all") &&
+     module_has_port "$top_file" FpgaTop soc_async_clk_in; then
+    rtl_flist_fail "Vivado flow does not support async-SoC FpgaTop with soc_async_clk_in in $top_file"
+  fi
 
   # Supply DifftestClockGate.v when DiffTest is enabled if not already copied
   # into build/rtl (DifftestRstSync.v is auto-emitted inline by FpgaTop).
@@ -90,7 +128,6 @@ generate_uvhs_filelist() {
   local module_name
   local source_file
   local fallback_file
-  local found
   local tmp_dir
   local tmp_output
   local -a required_modules=()
@@ -118,6 +155,21 @@ generate_uvhs_filelist() {
   if [[ $platform == VP1902 && $no_diff == 0 && $hostif == XDMA ]]; then
     rtl_flist_fail "UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1"
   fi
+  local async_soc=${UVHS_ASYNC_SOC:-0}
+  [[ $async_soc == 0 || $async_soc == 1 ]] ||
+    rtl_flist_fail "UVHS_ASYNC_SOC must be 0 or 1: $async_soc"
+  local tmclk_ratio=${UVHS_TMCLK_CPU_RATIO:-50}
+  if [[ $async_soc == 1 ]]; then
+    [[ $platform == VU19P ]] ||
+      rtl_flist_fail "UVHS_ASYNC_SOC=1 requires UVHS_PLATFORM=VU19P: $platform"
+    [[ $hostif == XDMA ]] ||
+      rtl_flist_fail "UVHS_ASYNC_SOC=1 requires DIFFTEST_HOSTIF=XDMA: $hostif"
+    [[ $no_diff != 1 ]] ||
+      rtl_flist_fail "UVHS_ASYNC_SOC=1 does not support NO_DIFF=1"
+    if ! [[ $tmclk_ratio =~ ^[1-9][0-9]{0,9}$ ]] || (( 10#$tmclk_ratio > 2147483647 )); then
+      rtl_flist_fail "UVHS_TMCLK_CPU_RATIO must be an integer in [1, 2147483647]: $tmclk_ratio"
+    fi
+  fi
 
   core_dir=$(realpath -e -- "$core_dir")
   work_dir=$(realpath -e -- "$work_dir")
@@ -130,6 +182,11 @@ generate_uvhs_filelist() {
   tmp_dir=$(mktemp -d)
   trap 'rm -rf "$tmp_dir"' RETURN
   tmp_output=$tmp_dir/filelist.f
+  collect_rtl_files "$core_rtl_dir" "$core_rtl_dir/verification" "$tmp_dir/cpu_files"
+  local fpga_top_file=$core_rtl_dir/FpgaTop.sv
+  if [[ ! -f $fpga_top_file ]] || ! grep -Eq '^[[:space:]]*module[[:space:]]+FpgaTop([[:space:]#(]|$)' "$fpga_top_file"; then
+    fpga_top_file=$(find_module_in_filelist FpgaTop "$tmp_dir/cpu_files.all" || true)
+  fi
 
   {
     printf '+define+SYNTHESIS\n+define+XIANGSHAN_FPGA\n+define+UVHS\n'
@@ -154,6 +211,13 @@ generate_uvhs_filelist() {
       printf '+define+%s\n' "$host_define"
     fi
     tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu" "$core_rtl_dir/FpgaTop.sv"
+    if module_has_port "$fpga_top_file" FpgaTop soc_async_clk_in; then
+      [[ $async_soc == 1 ]] ||
+        rtl_flist_fail "UVHS_ASYNC_SOC=0 cannot use async-SoC FpgaTop with soc_async_clk_in in $fpga_top_file; set UVHS_ASYNC_SOC=1"
+      printf '+define+UVHS_ASYNC_SOC\n+define+DIFFTEST_RTC_CLK_RATIO=%s\n' "$tmclk_ratio"
+    elif [[ $async_soc == 1 ]]; then
+      rtl_flist_fail "UVHS_ASYNC_SOC=1 requires soc_async_clk_in in FpgaTop (${fpga_top_file:-$core_rtl_dir/FpgaTop.sv})"
+    fi
     printf '+define+DDR4_16G_X8\n+define+DQ64\n+define+DDR4_2400\n'
     printf '+define+DQ=64\n+define+MICRON_DDR\n+define+DDR4_16Gbx8\n'
     printf '+define+DDR4\n+define+SRAM_SYN\n+define+DATA_VERSION=0\n'
@@ -188,9 +252,7 @@ generate_uvhs_filelist() {
       find "$work_dir/rtl/stubs" -type f -name '*.v' -print | LC_ALL=C sort
     fi
 
-    find "$core_rtl_dir" -path "$core_rtl_dir/verification" -prune -o \
-      -type f \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
-      -print | LC_ALL=C sort
+    cat "$tmp_dir/cpu_files"
     if ((${#rtl_flist_include_dirs[@]})); then
       printf '+incdir+%s\n' "${rtl_flist_include_dirs[@]}"
     fi
@@ -200,9 +262,13 @@ generate_uvhs_filelist() {
   } > "$tmp_output"
 
   mv -- "$tmp_output" "$output"
+
   required_modules=(FpgaTop DifftestRstSync)
   if [[ $no_diff == 0 ]]; then
     required_modules+=(DifftestFpgaCtrl)
+  fi
+  if [[ $async_soc == 1 ]]; then
+    required_modules+=(DifftestAsyncRstSync DifftestClkEnCDC DifftestRtcClkEnCDC)
   fi
   if [[ $no_diff == 0 && $hostif == GBUS ]]; then
     required_modules+=(
@@ -215,15 +281,8 @@ generate_uvhs_filelist() {
     )
   fi
   for module_name in "${required_modules[@]}"; do
-    found=0
-    while IFS= read -r source_file; do
-      [[ $source_file != +* && -f $source_file ]] || continue
-      if grep -Eq "^[[:space:]]*module[[:space:]]+$module_name([[:space:]#(]|$)" "$source_file"; then
-        found=1
-        break
-      fi
-    done < "$output"
-    [[ $found == 1 ]] || rtl_flist_fail "required module not found: $module_name"
+    find_module_in_filelist "$module_name" "$output" >/dev/null ||
+      rtl_flist_fail "required module not found: $module_name"
     echo "INFO: found required module: $module_name"
   done
   echo "INFO: generated UVHS file list $output"

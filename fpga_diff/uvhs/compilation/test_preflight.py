@@ -150,3 +150,16 @@ exec bash -c "$*"''')
         self.assertRegex((self.root / 'args').read_text(), r'^-rt_shell -workdir .+ -script ')
         slots.write_text('0 board B0.F2 B0.F3 link down false\n')
         self.check('b0.f3 not found', **VP)
+
+    def test_async_soc_preflight(self):
+        self.env['UVHS_PREFLIGHT_MIN_FREE_GB'] = '0'
+        self.check(make=True, UVHS_ASYNC_SOC='1', UVHS_TMCLK_CPU_RATIO='50')
+        self.check('UVHS_ASYNC_SOC must be 0 or 1', UVHS_ASYNC_SOC='2')
+        for bad in ('0', 'abc', '2147483648'):
+            with self.subTest(ratio=bad):
+                self.check('UVHS_TMCLK_CPU_RATIO', UVHS_TMCLK_CPU_RATIO=bad)
+        self.check('requires UVHS_PLATFORM=VU19P', UVHS_ASYNC_SOC='1', **VP)
+        self.check('requires UVHS_PLATFORM=VU19P', UVHS_ASYNC_SOC='1', DIFFTEST_HOSTIF='GBUS')
+        self.check('requires UVHS_PLATFORM=VU19P', UVHS_ASYNC_SOC='1', NO_DIFF='1')
+        self.check('does not support UVHS_RAPIDWRIGHT=on', make=True,
+                   UVHS_ASYNC_SOC='1', UVHS_RAPIDWRIGHT='on')

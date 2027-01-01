@@ -9,6 +9,13 @@ set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
+
+lassign [uvhs::validate_async_soc_env $uvhs_cfg 1] \
+    fpga_diff_async_soc fpga_diff_cpu_clk_period fpga_diff_tmclk_ratio
+set ::env(UVHS_ASYNC_SOC) $fpga_diff_async_soc
+set ::env(UVHS_CPU_CLK_PERIOD) $fpga_diff_cpu_clk_period
+set ::env(UVHS_TMCLK_CPU_RATIO) $fpga_diff_tmclk_ratio
+
 uvhs::source_platform board.tcl
 uvhs::source_platform partition.tcl
 
@@ -47,11 +54,8 @@ set fpga_diff_flash_fpga [uvhs::board::partition [lindex $uvhs_ddr_cell 0]]
 if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f1 f2 f3}} {
     error "partition.tcl did not record fpga_diff_flash_fpga"
 }
-set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
-set fpga_diff_flash_fpga_fp [open $fpga_diff_flash_fpga_file w]
-puts $fpga_diff_flash_fpga_fp $fpga_diff_flash_fpga
-close $fpga_diff_flash_fpga_fp
-puts "INFO: recorded Flash generalBus FPGA=$fpga_diff_flash_fpga in $fpga_diff_flash_fpga_file"
+uvhs::write_stamp [file join hw.dat fpga_diff_flash_fpga] \
+    "Flash generalBus FPGA" $fpga_diff_flash_fpga
 report_resource -depth 4
 
 instrument_design
@@ -100,13 +104,20 @@ if {$uvhs_platform ne "VP1902"} {
 foreach {clock_name master_name cell_candidates} {
     SOC_GATED_CLK CPU_CLK_IN {
         core_def/U_CPU_TOP/u_difftest_ctrl/SOC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/u_difftest_ctrl_UVin_SOC_CLK_CTRL_UVin_bufgce_1
         core_def/U_CPU_TOP/SOC_CLK_CTRL_UVin_bufgce_1
     }
     REF_CLK CPU_CLK_IN {
         bufg_ref_clk
     }
+    LLC_GATED_CLK LLC_CLK_IN {
+        core_def/U_CPU_TOP/u_difftest_ctrl/LLC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/u_difftest_ctrl_UVin_LLC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/LLC_CLK_CTRL_UVin_bufgce_1
+    }
     RTC_GATED_CLK TMCLK {
         core_def/U_CPU_TOP/u_difftest_ctrl/RTC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/u_difftest_ctrl_UVin_RTC_CLK_CTRL_UVin_bufgce_1
         core_def/U_CPU_TOP/RTC_CLK_CTRL_UVin_bufgce_1
     }
 } {
@@ -132,6 +143,17 @@ foreach {clock_name master_name cell_candidates} {
     }
     create_generated_clock -add -name $clock_name \
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
+}
+
+if {$fpga_diff_async_soc} {
+    foreach name {LLC_GATED_CLK RTC_GATED_CLK} {
+        set gated_clock [get_clocks -quiet $name]
+        if {[llength $gated_clock] != 1} {
+            error "expected exactly one $name in async-SoC mode, got: $gated_clock"
+        }
+        if {$name eq "RTC_GATED_CLK"} { config_clock -localize $gated_clock }
+    }
+    puts "INFO: configured RTC_GATED_CLK for clock localization across F0/F2"
 }
 
 proc uvhs_run_clock_step {step_cmd allow_gbus_recovery has_gbus_host_payload_pins} {
@@ -281,6 +303,7 @@ if {![file isfile $shell_helper]} {
 exec bash $shell_helper patch-pnr hw.dat/Compile/PnR >@stdout
 if {$pnr_gen_only} {
     save_checkpoint UV_INCR_SO_DB -stage
+    uvhs::write_clock_stamps build $fpga_diff_async_soc $fpga_diff_cpu_clk_period $fpga_diff_tmclk_ratio
     puts "INFO: saved UV_INCR_SO_DB for external PnR / RapidWright reuse signoff"
     puts "UVHS_PNR_GEN_SUCCESS"
     exit
@@ -290,5 +313,6 @@ compile_fpga {*}$pnr_args -runOnly
 report_path -max_path 100
 report_system_performance
 commit_runtime_data
+uvhs::write_clock_stamps build $fpga_diff_async_soc $fpga_diff_cpu_clk_period $fpga_diff_tmclk_ratio
 puts "UVHS_BACKEND_SUCCESS"
 exit
