@@ -76,7 +76,7 @@ rtl_flist_add_dir() {
   while IFS= read -r -d '' rtl_file; do
     rtl_flist_add_file / "$rtl_file"
   done < <(
-    find "$resolved" "${find_depth[@]}" -type f \
+    find "$resolved" ${find_depth[@]+"${find_depth[@]}"} -type f \
       \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
       -print0 | LC_ALL=C sort -z
   )
@@ -108,6 +108,7 @@ rtl_flist_parse_filelist() {
     line=${line%%//*}
     line=${line%%#*}
     read -r -a tokens <<< "$line"
+    (( ${#tokens[@]} == 0 )) && continue
     for token in "${tokens[@]}"; do
       if [[ -n $pending ]]; then
         case $pending in
