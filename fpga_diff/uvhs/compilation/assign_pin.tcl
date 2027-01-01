@@ -100,7 +100,7 @@ for {set i 0} {$i < $xdma_lane_count} {incr i} {
     assign_pin -port [pin_name $top [format {pci_ep_txn[%d]} $i]] -connector [lindex $xdma_tx_connectors $i] -index [lindex $xdma_txn_indices $i]
 }
 } else {
-    puts "INFO: skip physical XDMA PCIe pin assignments for GBus"
+    puts "INFO: skip physical XDMA PCIe pin assignments (hostif=$hostif, NO_DIFF=[uvhs::env_or_default NO_DIFF 0])"
 }
 
 # The vendor DDR DCP declares its PDDR4DME binding through UV_HW_IP metadata.

@@ -8,6 +8,7 @@ set force 0
 set jobs 8
 set core_dir ""
 set hostif "XDMA"
+set no_diff [expr {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1" ? 1 : 0}]
 
 proc print_help {} {
     puts "Usage:"
@@ -49,6 +50,7 @@ set export_project [file join $export_project_dir vivado_ip_export.xpr]
 set ::vivado_version [version -short]
 set ::core_dir $core_dir
 set ::env(DIFFTEST_HOSTIF) $hostif
+set ::env(NO_DIFF) $no_diff
 
 if {$force && [file exists $export_project_dir]} {
     file delete -force $export_project_dir
@@ -323,13 +325,18 @@ set exports [list \
     [list xci blk_mem_gen_0 [file join $tcl_dir blk_mem_gen_0.tcl] [file join $out_dir rtl soc blk_mem_gen_0.dcp]] \
     [list bd  AXI_bridge    [file join $tcl_dir AXI_bridge.tcl]    [file join $out_dir rtl soc AXI_bridge.dcp]] \
 ]
-if {$hostif eq "XDMA"} {
+if {$no_diff} {
+    puts "INFO: NO_DIFF=1; skipping XDMA and GBus DiffTest host IP export"
+} elseif {$hostif eq "XDMA"} {
     lappend exports [list bd xdma_ep [file join $tcl_dir xdma_ep.tcl] \
         [file join $out_dir rtl device pcie xdma_ep.dcp]]
 } else {
     lappend exports [list xci gbus_clk_wiz \
         [file join $gbus_tcl_dir gbus_clk_wiz.tcl] \
         [file join $out_dir rtl soc gbus_clk_wiz.dcp]]
+    lappend exports [list xci gbus_axilite_cdc \
+        [file join $gbus_tcl_dir gbus_axilite_cdc.tcl] \
+        [file join $out_dir rtl soc gbus_axilite_cdc.dcp]]
     puts "INFO: skip xdma_ep export for DiffTest host interface $hostif"
 }
 

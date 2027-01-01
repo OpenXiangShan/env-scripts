@@ -1,4 +1,5 @@
 `include "sys_define.vh"
+`include "axi_macros.svh"
 `ifndef NO_DIFF
 `include "DifftestMacros.svh"
 `endif
@@ -17,10 +18,6 @@
 
 `ifndef CPU_AXI_DATA_WIDTH
 `define CPU_AXI_DATA_WIDTH 256
-`endif
-
-`ifndef CPU_AXI_ADDR_WIDTH
-`define CPU_AXI_ADDR_WIDTH 40
 `endif
 
 // Thin FPGA board-shell interconnect connecting vendor/board IPs (DDR, XDMA or
@@ -55,8 +52,7 @@ module core_def (
     input                                      io_systemjtag_jtag_TMS,
     input                                      io_systemjtag_jtag_TDI,
     output                                     io_systemjtag_jtag_TDO_data,
-    output                                     io_systemjtag_jtag_TDO_driven,
-    input                                      io_systemjtag_reset
+    output                                     io_systemjtag_jtag_TDO_driven
 `ifndef UVHS
     ,
     output [`CONFIG_RANK_WIDTH-1:0]            DDR_CK_T,
@@ -83,9 +79,7 @@ module core_def (
   wire inter_soc_sync_rstn;
   wire sys_rstn_io;
   wire difftest_clock_gate_enable;
-  wire io_host_ila_trigger;
-  wire cpu_rstn_pcie;
-  wire difftest_stream_enable_pcie;
+  (* mark_debug = "true" *) wire io_host_ila_trigger;
 
   wire axi_bus_clk;
   wire axi_bclk_sync_rstn;
@@ -93,10 +87,7 @@ module core_def (
   wire uart_sclk_sync_rstn;
 
 `ifdef NO_DIFF
-  assign difftest_clock_gate_enable  = 1'b1;
-  assign io_host_ila_trigger         = 1'b0;
-  assign cpu_rstn_pcie               = 1'b0;
-  assign difftest_stream_enable_pcie = 1'b0;
+  assign io_host_ila_trigger = 1'b0;
 `endif
 
   xilnx_crg xilnx_crg (
@@ -110,94 +101,57 @@ module core_def (
   );
 
   // -------------------------------------------------------------------------
-  // CPU <-> DDR AXI4 bus
+  // CPU <-> DDR AXI4 bus (explicit mark_debug attributes kept for Vivado ILA)
   // -------------------------------------------------------------------------
-  (*mark_debug = "true"*) wire [13:0]                   cpu2ddr_m2s_awid;
-  (*mark_debug = "true"*) wire [35:0]                   cpu2ddr_m2s_awaddr;
-  (*mark_debug = "true"*) wire [7:0]                    cpu2ddr_m2s_awlen;
-  (*mark_debug = "true"*) wire [2:0]                    cpu2ddr_m2s_awsize;
-  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_m2s_awburst;
-  wire                                                  cpu2ddr_m2s_awlock;
-  wire [3:0]                                            cpu2ddr_m2s_awcache;
-  wire [2:0]                                            cpu2ddr_m2s_awprot;
-  wire [3:0]                                            cpu2ddr_m2s_awqos;
-  (*mark_debug = "true"*) wire                          cpu2ddr_m2s_awvalid;
-  (*mark_debug = "true"*) wire                          cpu2ddr_s2m_awready;
-  (*mark_debug = "true"*) wire [`CPU_AXI_DATA_WIDTH-1:0]   cpu2ddr_m2s_wdata;
-  (*mark_debug = "true"*) wire [`CPU_AXI_DATA_WIDTH/8-1:0] cpu2ddr_m2s_wstrb;
-  (*mark_debug = "true"*) wire                          cpu2ddr_m2s_wlast;
-  (*mark_debug = "true"*) wire                          cpu2ddr_m2s_wvalid;
-  (*mark_debug = "true"*) wire                          cpu2ddr_s2m_wready;
-  (*mark_debug = "true"*) wire [17:0]                   cpu2ddr_s2m_bid;
-  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_s2m_bresp;
-  (*mark_debug = "true"*) wire                          cpu2ddr_s2m_bvalid;
-  (*mark_debug = "true"*) wire                          cpu2ddr_m2s_bready;
-  (*mark_debug = "true"*) wire [13:0]                   cpu2ddr_m2s_arid;
-  (*mark_debug = "true"*) wire [35:0]                   cpu2ddr_m2s_araddr;
-  (*mark_debug = "true"*) wire [7:0]                    cpu2ddr_m2s_arlen;
-  (*mark_debug = "true"*) wire [2:0]                    cpu2ddr_m2s_arsize;
-  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_m2s_arburst;
-  wire                                                  cpu2ddr_m2s_arlock;
-  wire [3:0]                                            cpu2ddr_m2s_arcache;
-  wire [2:0]                                            cpu2ddr_m2s_arprot;
-  wire [3:0]                                            cpu2ddr_m2s_arqos;
-  (*mark_debug = "true"*) wire                          cpu2ddr_m2s_arvalid;
-  (*mark_debug = "true"*) wire                          cpu2ddr_s2m_arready;
-  (*mark_debug = "true"*) wire [17:0]                   cpu2ddr_s2m_rid;
-  (*mark_debug = "true"*) wire [`CPU_AXI_DATA_WIDTH-1:0]   cpu2ddr_s2m_rdata;
-  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_s2m_rresp;
-  (*mark_debug = "true"*) wire                          cpu2ddr_s2m_rlast;
-  (*mark_debug = "true"*) wire                          cpu2ddr_s2m_rvalid;
-  (*mark_debug = "true"*) wire                          cpu2ddr_m2s_rready;
+  (*mark_debug = "true"*) wire [13:0]                   cpu2ddr_awid;
+  (*mark_debug = "true"*) wire [35:0]                   cpu2ddr_awaddr;
+  (*mark_debug = "true"*) wire [7:0]                    cpu2ddr_awlen;
+  (*mark_debug = "true"*) wire [2:0]                    cpu2ddr_awsize;
+  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_awburst;
+  wire                                                  cpu2ddr_awlock;
+  wire [3:0]                                            cpu2ddr_awcache;
+  wire [2:0]                                            cpu2ddr_awprot;
+  wire [3:0]                                            cpu2ddr_awqos;
+  (*mark_debug = "true"*) wire                          cpu2ddr_awvalid;
+  (*mark_debug = "true"*) wire                          cpu2ddr_awready;
+  (*mark_debug = "true"*) wire [`CPU_AXI_DATA_WIDTH-1:0]   cpu2ddr_wdata;
+  (*mark_debug = "true"*) wire [`CPU_AXI_DATA_WIDTH/8-1:0] cpu2ddr_wstrb;
+  (*mark_debug = "true"*) wire                          cpu2ddr_wlast;
+  (*mark_debug = "true"*) wire                          cpu2ddr_wvalid;
+  (*mark_debug = "true"*) wire                          cpu2ddr_wready;
+  (*mark_debug = "true"*) wire [17:0]                   cpu2ddr_bid;
+  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_bresp;
+  (*mark_debug = "true"*) wire                          cpu2ddr_bvalid;
+  (*mark_debug = "true"*) wire                          cpu2ddr_bready;
+  (*mark_debug = "true"*) wire [13:0]                   cpu2ddr_arid;
+  (*mark_debug = "true"*) wire [35:0]                   cpu2ddr_araddr;
+  (*mark_debug = "true"*) wire [7:0]                    cpu2ddr_arlen;
+  (*mark_debug = "true"*) wire [2:0]                    cpu2ddr_arsize;
+  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_arburst;
+  wire                                                  cpu2ddr_arlock;
+  wire [3:0]                                            cpu2ddr_arcache;
+  wire [2:0]                                            cpu2ddr_arprot;
+  wire [3:0]                                            cpu2ddr_arqos;
+  (*mark_debug = "true"*) wire                          cpu2ddr_arvalid;
+  (*mark_debug = "true"*) wire                          cpu2ddr_arready;
+  (*mark_debug = "true"*) wire [17:0]                   cpu2ddr_rid;
+  (*mark_debug = "true"*) wire [`CPU_AXI_DATA_WIDTH-1:0]   cpu2ddr_rdata;
+  (*mark_debug = "true"*) wire [1:0]                    cpu2ddr_rresp;
+  (*mark_debug = "true"*) wire                          cpu2ddr_rlast;
+  (*mark_debug = "true"*) wire                          cpu2ddr_rvalid;
+  (*mark_debug = "true"*) wire                          cpu2ddr_rready;
 
-  wire [17:0] cpu2ddr_m2s_awid_mix = {4'b0, cpu2ddr_m2s_awid};
-  wire [17:0] cpu2ddr_m2s_arid_mix = {4'b0, cpu2ddr_m2s_arid};
-  wire [13:0] cpu2ddr_s2m_bid_mix  = cpu2ddr_s2m_bid[13:0];
-  wire [13:0] cpu2ddr_s2m_rid_mix  = cpu2ddr_s2m_rid[13:0];
-
-  wire [35:0] cpu2ddr_m2s_awaddr_off = cpu2ddr_m2s_awaddr - 36'h8000_0000;
-  wire [35:0] cpu2ddr_m2s_araddr_off = cpu2ddr_m2s_araddr - 36'h8000_0000;
+  wire [17:0] cpu2ddr_awid_mix   = {4'b0, cpu2ddr_awid};
+  wire [17:0] cpu2ddr_arid_mix   = {4'b0, cpu2ddr_arid};
+  wire [13:0] cpu2ddr_bid_mix    = cpu2ddr_bid[13:0];
+  wire [13:0] cpu2ddr_rid_mix    = cpu2ddr_rid[13:0];
+  wire [35:0] cpu2ddr_awaddr_off = cpu2ddr_awaddr - 36'h8000_0000;
+  wire [35:0] cpu2ddr_araddr_off = cpu2ddr_araddr - 36'h8000_0000;
 
   // -------------------------------------------------------------------------
   // CPU <-> Peripheral AXI_bridge (UART0, BootROM, SYSCFG, UVHS Flash)
   // -------------------------------------------------------------------------
-  wire [1:0]  cpu2cfg_m2s_awid;
-  wire [30:0] cpu2cfg_m2s_awaddr;
-  wire [7:0]  cpu2cfg_m2s_awlen;
-  wire [2:0]  cpu2cfg_m2s_awsize;
-  wire [1:0]  cpu2cfg_m2s_awburst;
-  wire        cpu2cfg_m2s_awlock;
-  wire [3:0]  cpu2cfg_m2s_awcache;
-  wire [2:0]  cpu2cfg_m2s_awprot;
-  wire [3:0]  cpu2cfg_m2s_awqos;
-  wire        cpu2cfg_m2s_awvalid;
-  wire        cpu2cfg_s2m_awready;
-  wire [63:0] cpu2cfg_m2s_wdata;
-  wire [7:0]  cpu2cfg_m2s_wstrb;
-  wire        cpu2cfg_m2s_wlast;
-  wire        cpu2cfg_m2s_wvalid;
-  wire        cpu2cfg_s2m_wready;
-  wire [1:0]  cpu2cfg_s2m_bid;
-  wire [1:0]  cpu2cfg_s2m_bresp;
-  wire        cpu2cfg_s2m_bvalid;
-  wire        cpu2cfg_m2s_bready;
-  wire [1:0]  cpu2cfg_m2s_arid;
-  wire [30:0] cpu2cfg_m2s_araddr;
-  wire [7:0]  cpu2cfg_m2s_arlen;
-  wire [2:0]  cpu2cfg_m2s_arsize;
-  wire [1:0]  cpu2cfg_m2s_arburst;
-  wire        cpu2cfg_m2s_arlock;
-  wire [3:0]  cpu2cfg_m2s_arcache;
-  wire [2:0]  cpu2cfg_m2s_arprot;
-  wire [3:0]  cpu2cfg_m2s_arqos;
-  wire        cpu2cfg_m2s_arvalid;
-  wire        cpu2cfg_s2m_arready;
-  wire [1:0]  cpu2cfg_s2m_rid;
-  wire [63:0] cpu2cfg_s2m_rdata;
-  wire [1:0]  cpu2cfg_s2m_rresp;
-  wire        cpu2cfg_s2m_rlast;
-  wire        cpu2cfg_s2m_rvalid;
-  wire        cpu2cfg_m2s_rready;
+  `AXI4_WIRES(cpu2cfg, 31, 64, 2);
 
   // External interrupts: UART0 maps to PLIC source 40 (bit 39)
   wire        uart0_int;
@@ -217,149 +171,30 @@ module core_def (
   // -------------------------------------------------------------------------
   // Boot ROM (blk_mem_gen_0) and optional UVHS Flash GeneralBus endpoint
   // -------------------------------------------------------------------------
-  wire [14:0] rom_axi_awaddr;
-  wire [7:0]  rom_axi_awlen;
-  wire        rom_axi_awvalid;
-  wire        rom_axi_awready;
-  wire [63:0] rom_axi_wdata;
-  wire [7:0]  rom_axi_wstrb;
-  wire        rom_axi_wlast;
-  wire        rom_axi_wvalid;
-  wire        rom_axi_wready;
-  wire [1:0]  rom_axi_bresp;
-  wire        rom_axi_bvalid;
-  wire        rom_axi_bready;
-  wire [14:0] rom_axi_araddr;
-  wire [7:0]  rom_axi_arlen;
-  wire        rom_axi_arvalid;
-  wire        rom_axi_arready;
-  wire [63:0] rom_axi_rdata;
-  wire [1:0]  rom_axi_rresp;
-  wire        rom_axi_rlast;
-  wire        rom_axi_rvalid;
-  wire        rom_axi_rready;
+  `AXI4_NOID_WIRES(rom_axi, 15, 64);
 
 `ifdef XS_QSPI2ROM
   blk_mem_gen_0 u_rom (
-      .rsta_busy     (),
-      .rstb_busy     (),
-      .s_aclk        (ref_clk_i),
-      .s_aresetn     (axi_bclk_sync_rstn),
-      .s_axi_awaddr  (rom_axi_awaddr),
-      .s_axi_awlen   (rom_axi_awlen),
-      .s_axi_awvalid (rom_axi_awvalid),
-      .s_axi_awready (rom_axi_awready),
-      .s_axi_wdata   (rom_axi_wdata),
-      .s_axi_wstrb   (rom_axi_wstrb),
-      .s_axi_wlast   (rom_axi_wlast),
-      .s_axi_wvalid  (rom_axi_wvalid),
-      .s_axi_wready  (rom_axi_wready),
-      .s_axi_bresp   (rom_axi_bresp),
-      .s_axi_bvalid  (rom_axi_bvalid),
-      .s_axi_bready  (rom_axi_bready),
-      .s_axi_araddr  (rom_axi_araddr),
-      .s_axi_arlen   (rom_axi_arlen),
-      .s_axi_arvalid (rom_axi_arvalid),
-      .s_axi_arready (rom_axi_arready),
-      .s_axi_rdata   (rom_axi_rdata),
-      .s_axi_rresp   (rom_axi_rresp),
-      .s_axi_rlast   (rom_axi_rlast),
-      .s_axi_rvalid  (rom_axi_rvalid),
-      .s_axi_rready  (rom_axi_rready)
+      .rsta_busy (),
+      .rstb_busy (),
+      .s_aclk    (ref_clk_i),
+      .s_aresetn (axi_bclk_sync_rstn),
+      `AXI4_NOID_CONNECT(s_axi, rom_axi)
   );
 `endif
 
 `ifdef UVHS
-  wire [7:0]  uvhs_flash_axi_awid;
-  wire [31:0] uvhs_flash_axi_awaddr;
-  wire [3:0]  uvhs_flash_axi_awlen;
-  wire [2:0]  uvhs_flash_axi_awsize;
-  wire [1:0]  uvhs_flash_axi_awburst;
-  wire [1:0]  uvhs_flash_axi_awlock;
-  wire [3:0]  uvhs_flash_axi_awcache;
-  wire [2:0]  uvhs_flash_axi_awprot;
-  wire [3:0]  uvhs_flash_axi_awqos;
-  wire        uvhs_flash_axi_awvalid;
-  wire        uvhs_flash_axi_awready;
-  wire [7:0]  uvhs_flash_axi_wid;
 `ifdef DIFFTEST_HOST_GBUS
-  wire [255:0] uvhs_flash_axi_wdata;
-  wire [31:0]  uvhs_flash_axi_wstrb;
+  `AXI3_WIRES(uvhs_flash_axi, 32, 256, 8);
 `else
-  wire [63:0] uvhs_flash_axi_wdata;
-  wire [7:0]  uvhs_flash_axi_wstrb;
+  `AXI3_WIRES(uvhs_flash_axi, 32, 64, 8);
 `endif
-  wire        uvhs_flash_axi_wlast;
-  wire        uvhs_flash_axi_wvalid;
-  wire        uvhs_flash_axi_wready;
-  wire [7:0]  uvhs_flash_axi_bid;
-  wire [1:0]  uvhs_flash_axi_bresp;
-  wire        uvhs_flash_axi_bvalid;
-  wire        uvhs_flash_axi_bready;
-  wire [7:0]  uvhs_flash_axi_arid;
-  wire [31:0] uvhs_flash_axi_araddr;
-  wire [3:0]  uvhs_flash_axi_arlen;
-  wire [2:0]  uvhs_flash_axi_arsize;
-  wire [1:0]  uvhs_flash_axi_arburst;
-  wire [1:0]  uvhs_flash_axi_arlock;
-  wire [3:0]  uvhs_flash_axi_arcache;
-  wire [2:0]  uvhs_flash_axi_arprot;
-  wire [3:0]  uvhs_flash_axi_arqos;
-  wire        uvhs_flash_axi_arvalid;
-  wire        uvhs_flash_axi_arready;
-  wire [7:0]  uvhs_flash_axi_rid;
-`ifdef DIFFTEST_HOST_GBUS
-  wire [255:0] uvhs_flash_axi_rdata;
-`else
-  wire [63:0] uvhs_flash_axi_rdata;
-`endif
-  wire [1:0]  uvhs_flash_axi_rresp;
-  wire        uvhs_flash_axi_rlast;
-  wire        uvhs_flash_axi_rvalid;
-  wire        uvhs_flash_axi_rready;
 
   uvw_general_bus U_UVHS_FLASH_GBUS (
       .dut_axi_aclk    (ref_clk_i),
       .dut_axi_aclk_en (1'b1),
       .dut_axi_aresetn (axi_bclk_sync_rstn),
-      .dut_axi_awid    (uvhs_flash_axi_awid),
-      .dut_axi_awaddr  (uvhs_flash_axi_awaddr),
-      .dut_axi_awlen   (uvhs_flash_axi_awlen),
-      .dut_axi_awsize  (uvhs_flash_axi_awsize),
-      .dut_axi_awburst (uvhs_flash_axi_awburst),
-      .dut_axi_awlock  (uvhs_flash_axi_awlock),
-      .dut_axi_awcache (uvhs_flash_axi_awcache),
-      .dut_axi_awprot  (uvhs_flash_axi_awprot),
-      .dut_axi_awqos   (uvhs_flash_axi_awqos),
-      .dut_axi_awvalid (uvhs_flash_axi_awvalid),
-      .dut_axi_awready (uvhs_flash_axi_awready),
-      .dut_axi_wid     (uvhs_flash_axi_wid),
-      .dut_axi_wdata   (uvhs_flash_axi_wdata),
-      .dut_axi_wstrb   (uvhs_flash_axi_wstrb),
-      .dut_axi_wlast   (uvhs_flash_axi_wlast),
-      .dut_axi_wvalid  (uvhs_flash_axi_wvalid),
-      .dut_axi_wready  (uvhs_flash_axi_wready),
-      .dut_axi_bid     (uvhs_flash_axi_bid),
-      .dut_axi_bresp   (uvhs_flash_axi_bresp),
-      .dut_axi_bvalid  (uvhs_flash_axi_bvalid),
-      .dut_axi_bready  (uvhs_flash_axi_bready),
-      .dut_axi_arid    (uvhs_flash_axi_arid),
-      .dut_axi_araddr  (uvhs_flash_axi_araddr),
-      .dut_axi_arlen   (uvhs_flash_axi_arlen),
-      .dut_axi_arsize  (uvhs_flash_axi_arsize),
-      .dut_axi_arburst (uvhs_flash_axi_arburst),
-      .dut_axi_arlock  (uvhs_flash_axi_arlock),
-      .dut_axi_arcache (uvhs_flash_axi_arcache),
-      .dut_axi_arprot  (uvhs_flash_axi_arprot),
-      .dut_axi_arqos   (uvhs_flash_axi_arqos),
-      .dut_axi_arvalid (uvhs_flash_axi_arvalid),
-      .dut_axi_arready (uvhs_flash_axi_arready),
-      .dut_axi_rid     (uvhs_flash_axi_rid),
-      .dut_axi_rdata   (uvhs_flash_axi_rdata),
-      .dut_axi_rresp   (uvhs_flash_axi_rresp),
-      .dut_axi_rlast   (uvhs_flash_axi_rlast),
-      .dut_axi_rvalid  (uvhs_flash_axi_rvalid),
-      .dut_axi_rready  (uvhs_flash_axi_rready),
+      `AXI3_CONNECT(dut_axi, uvhs_flash_axi),
       .sysbus_ghbd_o   (),
       .sysbus_ghbd_i   (256'b0)
   );
@@ -370,39 +205,15 @@ module core_def (
   // -------------------------------------------------------------------------
 `ifndef NO_DIFF
   wire difftest_pcie_clock;
-  wire difftest_to_host_axis_tready;
-  wire difftest_to_host_axis_tvalid;
-  wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] difftest_to_host_axis_tdata;
-  wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_to_host_axis_tkeep;
-  wire difftest_to_host_axis_tlast;
-  wire difftest_from_host_axis_tready;
-  wire difftest_from_host_axis_tvalid;
-  wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] difftest_from_host_axis_tdata;
-  wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_from_host_axis_tkeep;
-  wire difftest_from_host_axis_tlast;
-  wire [31:0] difftest_cfg_axilite_awaddr;
-  wire        difftest_cfg_axilite_awvalid;
-  wire        difftest_cfg_axilite_awready;
-  wire [31:0] difftest_cfg_axilite_wdata;
-  wire [3:0]  difftest_cfg_axilite_wstrb;
-  wire        difftest_cfg_axilite_wvalid;
-  wire        difftest_cfg_axilite_wready;
-  wire [1:0]  difftest_cfg_axilite_bresp;
-  wire        difftest_cfg_axilite_bvalid;
-  wire        difftest_cfg_axilite_bready;
-  wire [31:0] difftest_cfg_axilite_araddr;
-  wire        difftest_cfg_axilite_arvalid;
-  wire        difftest_cfg_axilite_arready;
-  wire [31:0] difftest_cfg_axilite_rdata;
-  wire [1:0]  difftest_cfg_axilite_rresp;
-  wire        difftest_cfg_axilite_rvalid;
-  wire        difftest_cfg_axilite_rready;
+  wire difftest_to_host_en;
+  `AXIS_WIRES(difftest_to_host_axis, `CONFIG_DIFFTEST_HOST_AXIS_WIDTH);
+  `AXIS_WIRES(difftest_from_host_axis, `CONFIG_DIFFTEST_HOST_AXIS_WIDTH);
+  `AXILITE_WIRES(difftest_cfg_axilite, 32, 32);
 
 `ifdef DIFFTEST_HOST_GBUS
   // Dedicated 100 MHz GBus host clock derived from 80 MHz DDR refclk (clk7_p)
   // via gbus_clk_wiz MMCM. Combine sys_rstn, rstn_sw4, and lock into one
   // common active-low reset source synchronized into gbus_host_clk and ref_clk_i.
-  localparam bit DIFFTEST_STREAM_GATE_EN = 1'b0;
   wire gbus_host_clk;
   wire gbus_clk_locked;
   gbus_clk_wiz u_gbus_clk_wiz (
@@ -433,77 +244,26 @@ module core_def (
   assign difftest_pcie_clock = gbus_host_clk;
 
   uvhs_gbus_host_wrapper U_GBUS_HOST (
-      .sys_clk_i                      (ref_clk_i),
-      .sys_rstn                       (gbus_sys_rstn),
-      .gbus_host_clk                  (gbus_host_clk),
-      .rstn_sw4                       (gbus_rstn),
-      .cpu_rstn_pcie                  (cpu_rstn_pcie),
-      .difftest_stream_enable_pcie    (difftest_stream_enable_pcie),
-      .difftest_to_host_axis_tvalid_io(difftest_to_host_axis_tvalid),
-      .difftest_to_host_axis_tdata    (difftest_to_host_axis_tdata),
-      .difftest_to_host_axis_tkeep    (difftest_to_host_axis_tkeep),
-      .difftest_to_host_axis_tlast    (difftest_to_host_axis_tlast),
-      .difftest_to_host_axis_tready_io(difftest_to_host_axis_tready),
-      .difftest_from_host_axis_tready (difftest_from_host_axis_tready),
-      .difftest_from_host_axis_tvalid (difftest_from_host_axis_tvalid),
-      .difftest_from_host_axis_tdata  (difftest_from_host_axis_tdata),
-      .difftest_from_host_axis_tkeep  (difftest_from_host_axis_tkeep),
-      .difftest_from_host_axis_tlast  (difftest_from_host_axis_tlast),
-      .difftest_cfg_axilite_awaddr    (difftest_cfg_axilite_awaddr),
-      .difftest_cfg_axilite_awvalid   (difftest_cfg_axilite_awvalid),
-      .difftest_cfg_axilite_awready   (difftest_cfg_axilite_awready),
-      .difftest_cfg_axilite_wdata     (difftest_cfg_axilite_wdata),
-      .difftest_cfg_axilite_wstrb     (difftest_cfg_axilite_wstrb),
-      .difftest_cfg_axilite_wvalid    (difftest_cfg_axilite_wvalid),
-      .difftest_cfg_axilite_wready    (difftest_cfg_axilite_wready),
-      .difftest_cfg_axilite_bresp     (difftest_cfg_axilite_bresp),
-      .difftest_cfg_axilite_bvalid    (difftest_cfg_axilite_bvalid),
-      .difftest_cfg_axilite_bready    (difftest_cfg_axilite_bready),
-      .difftest_cfg_axilite_araddr    (difftest_cfg_axilite_araddr),
-      .difftest_cfg_axilite_arvalid   (difftest_cfg_axilite_arvalid),
-      .difftest_cfg_axilite_arready   (difftest_cfg_axilite_arready),
-      .difftest_cfg_axilite_rdata     (difftest_cfg_axilite_rdata),
-      .difftest_cfg_axilite_rresp     (difftest_cfg_axilite_rresp),
-      .difftest_cfg_axilite_rvalid    (difftest_cfg_axilite_rvalid),
-      .difftest_cfg_axilite_rready    (difftest_cfg_axilite_rready)
+      .ref_clk        (ref_clk_i),
+      .ref_rstn       (gbus_sys_rstn),
+      .gbus_host_clk  (gbus_host_clk),
+      .host_rstn      (gbus_rstn),
+      .to_host_en     (difftest_to_host_en),
+      `AXIS_CONNECT(difftest_to_host_axis, difftest_to_host_axis),
+      `AXIS_CONNECT(difftest_from_host_axis, difftest_from_host_axis),
+      `AXILITE_CONNECT(difftest_cfg_axilite, difftest_cfg_axilite)
   );
 `else
-  // XDMA gates C2H stream with the PCIe startup counter inside FpgaTop.
-  localparam bit DIFFTEST_STREAM_GATE_EN = 1'b1;
   wire difftest_ref_rstn = sys_rstn;
 
   xdma_ep xdma_ep_i (
       .cpu_clk               (ref_clk_i),
       .cpu_rstn              (sys_rstn),
-      .S00_AXIS_0_tdata      (difftest_to_host_axis_tdata),
-      .S00_AXIS_0_tkeep      (difftest_to_host_axis_tkeep),
-      .S00_AXIS_0_tlast      (difftest_to_host_axis_tlast),
-      .S00_AXIS_0_tready     (difftest_to_host_axis_tready),
-      .S00_AXIS_0_tvalid     (difftest_to_host_axis_tvalid),
-      .M00_AXIS_0_tdata      (difftest_from_host_axis_tdata),
-      .M00_AXIS_0_tkeep      (difftest_from_host_axis_tkeep),
-      .M00_AXIS_0_tlast      (difftest_from_host_axis_tlast),
-      .M00_AXIS_0_tready     (difftest_from_host_axis_tready),
-      .M00_AXIS_0_tvalid     (difftest_from_host_axis_tvalid),
-      .XDMA_AXI_LITE_awaddr  (difftest_cfg_axilite_awaddr),
+      `AXIS_CONNECT(S00_AXIS_0, difftest_to_host_axis),
+      `AXIS_CONNECT(M00_AXIS_0, difftest_from_host_axis),
+      `AXILITE_CONNECT(XDMA_AXI_LITE, difftest_cfg_axilite),
       .XDMA_AXI_LITE_awprot  (),
-      .XDMA_AXI_LITE_awvalid (difftest_cfg_axilite_awvalid),
-      .XDMA_AXI_LITE_awready (difftest_cfg_axilite_awready),
-      .XDMA_AXI_LITE_wdata   (difftest_cfg_axilite_wdata),
-      .XDMA_AXI_LITE_wstrb   (difftest_cfg_axilite_wstrb),
-      .XDMA_AXI_LITE_wvalid  (difftest_cfg_axilite_wvalid),
-      .XDMA_AXI_LITE_wready  (difftest_cfg_axilite_wready),
-      .XDMA_AXI_LITE_bresp   (difftest_cfg_axilite_bresp),
-      .XDMA_AXI_LITE_bvalid  (difftest_cfg_axilite_bvalid),
-      .XDMA_AXI_LITE_bready  (difftest_cfg_axilite_bready),
-      .XDMA_AXI_LITE_araddr  (difftest_cfg_axilite_araddr),
       .XDMA_AXI_LITE_arprot  (),
-      .XDMA_AXI_LITE_arvalid (difftest_cfg_axilite_arvalid),
-      .XDMA_AXI_LITE_arready (difftest_cfg_axilite_arready),
-      .XDMA_AXI_LITE_rdata   (difftest_cfg_axilite_rdata),
-      .XDMA_AXI_LITE_rresp   (difftest_cfg_axilite_rresp),
-      .XDMA_AXI_LITE_rvalid  (difftest_cfg_axilite_rvalid),
-      .XDMA_AXI_LITE_rready  (difftest_cfg_axilite_rready),
       .TO_DIFFTEST_PCIE_CLK  (difftest_pcie_clock),
       .pci_exp_rxn           (pci_ep_rxn),
       .pci_exp_rxp           (pci_ep_rxp),
@@ -521,58 +281,24 @@ module core_def (
   // DDR4 subsystem (UVHS vendor IP or Vivado jtag_ddr_subsys)
   // -------------------------------------------------------------------------
 `ifdef UVHS
-  wire [33:0] uvhs_ddr_awaddr = cpu2ddr_m2s_awaddr_off[33:0];
-  wire [33:0] uvhs_ddr_araddr = cpu2ddr_m2s_araddr_off[33:0];
+  wire [33:0] uvhs_ddr_awaddr = cpu2ddr_awaddr_off[33:0];
+  wire [33:0] uvhs_ddr_araddr = cpu2ddr_araddr_off[33:0];
   wire [13:0] uvhs_ddr_bid;
   wire [13:0] uvhs_ddr_rid;
   wire        uvhs_ddr_user_rst;
 
-  assign cpu2ddr_s2m_bid     = {4'b0, uvhs_ddr_bid};
-  assign cpu2ddr_s2m_rid     = {4'b0, uvhs_ddr_rid};
+  assign cpu2ddr_bid         = {4'b0, uvhs_ddr_bid};
+  assign cpu2ddr_rid         = {4'b0, uvhs_ddr_rid};
   assign init_calib_complete = rstn_sw4 & ~uvhs_ddr_user_rst;
 
   uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
       .ddr4ip_dut_axi_aclk    (ref_clk_i),
       .ddr4ip_dut_axi_aresetn (rstn_sw4),
-      .ddr4ip_dut_axi_awaddr  (uvhs_ddr_awaddr),
-      .ddr4ip_dut_axi_awburst (cpu2ddr_m2s_awburst),
-      .ddr4ip_dut_axi_awcache (cpu2ddr_m2s_awcache),
-      .ddr4ip_dut_axi_awid    (cpu2ddr_m2s_awid),
-      .ddr4ip_dut_axi_awlen   (cpu2ddr_m2s_awlen),
-      .ddr4ip_dut_axi_awlock  (cpu2ddr_m2s_awlock),
-      .ddr4ip_dut_axi_awprot  (cpu2ddr_m2s_awprot),
-      .ddr4ip_dut_axi_awqos   (cpu2ddr_m2s_awqos),
-      .ddr4ip_dut_axi_awready (cpu2ddr_s2m_awready),
+      `AXI4_CONNECT_CUSTOM(ddr4ip_dut_axi, cpu2ddr,
+                           cpu2ddr_awid, uvhs_ddr_awaddr, uvhs_ddr_bid,
+                           cpu2ddr_arid, uvhs_ddr_araddr, uvhs_ddr_rid),
       .ddr4ip_dut_axi_awregion(4'b0),
-      .ddr4ip_dut_axi_awsize  (cpu2ddr_m2s_awsize),
-      .ddr4ip_dut_axi_awvalid (cpu2ddr_m2s_awvalid),
-      .ddr4ip_dut_axi_wdata   (cpu2ddr_m2s_wdata),
-      .ddr4ip_dut_axi_wlast   (cpu2ddr_m2s_wlast),
-      .ddr4ip_dut_axi_wready  (cpu2ddr_s2m_wready),
-      .ddr4ip_dut_axi_wstrb   (cpu2ddr_m2s_wstrb),
-      .ddr4ip_dut_axi_wvalid  (cpu2ddr_m2s_wvalid),
-      .ddr4ip_dut_axi_bid     (uvhs_ddr_bid),
-      .ddr4ip_dut_axi_bready  (cpu2ddr_m2s_bready),
-      .ddr4ip_dut_axi_bresp   (cpu2ddr_s2m_bresp),
-      .ddr4ip_dut_axi_bvalid  (cpu2ddr_s2m_bvalid),
-      .ddr4ip_dut_axi_araddr  (uvhs_ddr_araddr),
-      .ddr4ip_dut_axi_arburst (cpu2ddr_m2s_arburst),
-      .ddr4ip_dut_axi_arcache (cpu2ddr_m2s_arcache),
-      .ddr4ip_dut_axi_arid    (cpu2ddr_m2s_arid),
-      .ddr4ip_dut_axi_arlen   (cpu2ddr_m2s_arlen),
-      .ddr4ip_dut_axi_arlock  (cpu2ddr_m2s_arlock),
-      .ddr4ip_dut_axi_arprot  (cpu2ddr_m2s_arprot),
-      .ddr4ip_dut_axi_arqos   (cpu2ddr_m2s_arqos),
-      .ddr4ip_dut_axi_arready (cpu2ddr_s2m_arready),
       .ddr4ip_dut_axi_arregion(4'b0),
-      .ddr4ip_dut_axi_arsize  (cpu2ddr_m2s_arsize),
-      .ddr4ip_dut_axi_arvalid (cpu2ddr_m2s_arvalid),
-      .ddr4ip_dut_axi_rdata   (cpu2ddr_s2m_rdata),
-      .ddr4ip_dut_axi_rid     (uvhs_ddr_rid),
-      .ddr4ip_dut_axi_rlast   (cpu2ddr_s2m_rlast),
-      .ddr4ip_dut_axi_rready  (cpu2ddr_m2s_rready),
-      .ddr4ip_dut_axi_rresp   (cpu2ddr_s2m_rresp),
-      .ddr4ip_dut_axi_rvalid  (cpu2ddr_s2m_rvalid),
       .ddr4ip_dut_axi_aclk_en (difftest_clock_gate_enable),
       .sysbus_ghbd_i          (256'b0),
       .sysbus_ghbd_o          (),
@@ -596,8 +322,8 @@ module core_def (
       .DDR4_DIMM_DQS_P        ()
   );
 `else
-  wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_awaddr = cpu2ddr_m2s_awaddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
-  wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_araddr = cpu2ddr_m2s_araddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
+  wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_awaddr = cpu2ddr_awaddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
+  wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_araddr = cpu2ddr_araddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
 
   jtag_ddr_subsys_wrapper U_JTAG_DDR_SUBSYS (
       .DDR4_act_n        (DDR_ACT_N),
@@ -617,45 +343,11 @@ module core_def (
       .OSC_SYS_CLK_clk_n (ddr_clk_n),
       .OSC_SYS_CLK_clk_p (ddr_clk_p),
       .SOC_CLK           (inter_soc_clk),
-      .SOC_M_AXI_awid    (cpu2ddr_m2s_awid_mix),
-      .SOC_M_AXI_awaddr  (jtag_ddr_awaddr),
-      .SOC_M_AXI_awlen   (cpu2ddr_m2s_awlen),
-      .SOC_M_AXI_awsize  (cpu2ddr_m2s_awsize),
-      .SOC_M_AXI_awburst (cpu2ddr_m2s_awburst),
-      .SOC_M_AXI_awlock  (cpu2ddr_m2s_awlock),
-      .SOC_M_AXI_awcache (cpu2ddr_m2s_awcache),
-      .SOC_M_AXI_awprot  (cpu2ddr_m2s_awprot),
-      .SOC_M_AXI_awqos   (cpu2ddr_m2s_awqos),
+      `AXI4_CONNECT_CUSTOM(SOC_M_AXI, cpu2ddr,
+                           cpu2ddr_awid_mix, jtag_ddr_awaddr, cpu2ddr_bid,
+                           cpu2ddr_arid_mix, jtag_ddr_araddr, cpu2ddr_rid),
       .SOC_M_AXI_awregion(4'b0),
-      .SOC_M_AXI_awvalid (cpu2ddr_m2s_awvalid),
-      .SOC_M_AXI_awready (cpu2ddr_s2m_awready),
-      .SOC_M_AXI_wdata   (cpu2ddr_m2s_wdata),
-      .SOC_M_AXI_wstrb   (cpu2ddr_m2s_wstrb),
-      .SOC_M_AXI_wlast   (cpu2ddr_m2s_wlast),
-      .SOC_M_AXI_wvalid  (cpu2ddr_m2s_wvalid),
-      .SOC_M_AXI_wready  (cpu2ddr_s2m_wready),
-      .SOC_M_AXI_bid     (cpu2ddr_s2m_bid),
-      .SOC_M_AXI_bresp   (cpu2ddr_s2m_bresp),
-      .SOC_M_AXI_bvalid  (cpu2ddr_s2m_bvalid),
-      .SOC_M_AXI_bready  (cpu2ddr_m2s_bready),
-      .SOC_M_AXI_arid    (cpu2ddr_m2s_arid_mix),
-      .SOC_M_AXI_araddr  (jtag_ddr_araddr),
-      .SOC_M_AXI_arlen   (cpu2ddr_m2s_arlen),
-      .SOC_M_AXI_arsize  (cpu2ddr_m2s_arsize),
-      .SOC_M_AXI_arburst (cpu2ddr_m2s_arburst),
-      .SOC_M_AXI_arlock  (cpu2ddr_m2s_arlock),
-      .SOC_M_AXI_arcache (cpu2ddr_m2s_arcache),
-      .SOC_M_AXI_arprot  (cpu2ddr_m2s_arprot),
-      .SOC_M_AXI_arqos   (cpu2ddr_m2s_arqos),
       .SOC_M_AXI_arregion(4'b0),
-      .SOC_M_AXI_arvalid (cpu2ddr_m2s_arvalid),
-      .SOC_M_AXI_arready (cpu2ddr_s2m_arready),
-      .SOC_M_AXI_rid     (cpu2ddr_s2m_rid),
-      .SOC_M_AXI_rdata   (cpu2ddr_s2m_rdata),
-      .SOC_M_AXI_rresp   (cpu2ddr_s2m_rresp),
-      .SOC_M_AXI_rlast   (cpu2ddr_s2m_rlast),
-      .SOC_M_AXI_rvalid  (cpu2ddr_s2m_rvalid),
-      .SOC_M_AXI_rready  (cpu2ddr_m2s_rready),
       .ddr_rstn          (rstn_sw4),
       .soc_rstn          (rstn_sw4),
       .calib_complete    (init_calib_complete)
@@ -667,210 +359,41 @@ module core_def (
   // subsystems such as UVHS VirtIO can drive these wires without recompiling
   // CPU RTL).
   // -------------------------------------------------------------------------
-  wire                                  dma_core_awready;
-  wire                                  dma_core_awvalid = 1'b0;
-  wire [13:0]                           dma_core_awid    = 14'b0;
-  wire [35:0]                           dma_core_awaddr  = 36'b0;
-  wire [7:0]                            dma_core_awlen   = 8'b0;
-  wire [2:0]                            dma_core_awsize  = 3'b0;
-  wire [1:0]                            dma_core_awburst = 2'b0;
-  wire                                  dma_core_awlock  = 1'b0;
-  wire [3:0]                            dma_core_awcache = 4'b0;
-  wire [2:0]                            dma_core_awprot  = 3'b0;
-  wire [3:0]                            dma_core_awqos   = 4'b0;
-  wire                                  dma_core_wready;
-  wire                                  dma_core_wvalid  = 1'b0;
-  wire [`CPU_AXI_DATA_WIDTH-1:0]        dma_core_wdata   = {`CPU_AXI_DATA_WIDTH{1'b0}};
-  wire [`CPU_AXI_DATA_WIDTH/8-1:0]      dma_core_wstrb   = {(`CPU_AXI_DATA_WIDTH/8){1'b0}};
-  wire                                  dma_core_wlast   = 1'b0;
-  wire                                  dma_core_bready  = 1'b0;
-  wire                                  dma_core_bvalid;
-  wire [13:0]                           dma_core_bid;
-  wire [1:0]                            dma_core_bresp;
-  wire                                  dma_core_arready;
-  wire                                  dma_core_arvalid = 1'b0;
-  wire [13:0]                           dma_core_arid    = 14'b0;
-  wire [35:0]                           dma_core_araddr  = 36'b0;
-  wire [7:0]                            dma_core_arlen   = 8'b0;
-  wire [2:0]                            dma_core_arsize  = 3'b0;
-  wire [1:0]                            dma_core_arburst = 2'b0;
-  wire                                  dma_core_arlock  = 1'b0;
-  wire [3:0]                            dma_core_arcache = 4'b0;
-  wire [2:0]                            dma_core_arprot  = 3'b0;
-  wire [3:0]                            dma_core_arqos   = 4'b0;
-  wire                                  dma_core_rready  = 1'b0;
-  wire                                  dma_core_rvalid;
-  wire [13:0]                           dma_core_rid;
-  wire [`CPU_AXI_DATA_WIDTH-1:0]        dma_core_rdata;
-  wire [1:0]                            dma_core_rresp;
-  wire                                  dma_core_rlast;
+  `AXI4_WIRES_TIEOFF_MASTER(dma_core, 36, `CPU_AXI_DATA_WIDTH, 14);
 
   // -------------------------------------------------------------------------
   // Standardized CPU + DiffTest FPGA top (generated by difftest `FpgaTop`)
   // -------------------------------------------------------------------------
   FpgaTop U_CPU_TOP (
-      .board_cpu_clk               (cpu_clk_src_i),
-      .board_rtc_clk               (tmclk),
-      .board_sys_rstn              (sys_rstn),
-      .board_cpu_rstn              (cpu_rstn),
-      .board_soc_clk               (inter_soc_clk),
-      .board_soc_rstn              (inter_soc_sync_rstn),
-      .board_sys_rstn_out          (sys_rstn_io),
+      .soc_clk_in         (cpu_clk_src_i),
+      .soc_clk_out        (inter_soc_clk),
+      .soc_clk_en         (difftest_clock_gate_enable),
+      .rtc_clk            (tmclk),
+      .soc_rstn_in        (cpu_rstn),
+      .soc_rstn_out       (inter_soc_sync_rstn),
+      .sys_rstn_in        (sys_rstn),
+      .sys_rstn_out       (sys_rstn_io),
 `ifndef NO_DIFF
-      .diff_ref_clk                (ref_clk_i),
-      .diff_ref_rstn               (difftest_ref_rstn),
-      .diff_pcie_clk               (difftest_pcie_clock),
-      .diff_stream_gate_en         (DIFFTEST_STREAM_GATE_EN),
-      .diff_clock_gate_en          (difftest_clock_gate_enable),
-      .diff_pcie_cpu_rstn          (cpu_rstn_pcie),
-      .diff_pcie_stream_en         (difftest_stream_enable_pcie),
-      .diff_ila_trigger            (io_host_ila_trigger),
-      .diff_to_host_axis_tready    (difftest_to_host_axis_tready),
-      .diff_to_host_axis_tvalid    (difftest_to_host_axis_tvalid),
-      .diff_to_host_axis_tdata     (difftest_to_host_axis_tdata),
-      .diff_to_host_axis_tkeep     (difftest_to_host_axis_tkeep),
-      .diff_to_host_axis_tlast     (difftest_to_host_axis_tlast),
-      .diff_from_host_axis_tready  (difftest_from_host_axis_tready),
-      .diff_from_host_axis_tvalid  (difftest_from_host_axis_tvalid),
-      .diff_from_host_axis_tdata   (difftest_from_host_axis_tdata),
-      .diff_from_host_axis_tkeep   (difftest_from_host_axis_tkeep),
-      .diff_from_host_axis_tlast   (difftest_from_host_axis_tlast),
-      .diff_cfg_axilite_awaddr     (difftest_cfg_axilite_awaddr),
-      .diff_cfg_axilite_awvalid    (difftest_cfg_axilite_awvalid),
-      .diff_cfg_axilite_awready    (difftest_cfg_axilite_awready),
-      .diff_cfg_axilite_wdata      (difftest_cfg_axilite_wdata),
-      .diff_cfg_axilite_wstrb      (difftest_cfg_axilite_wstrb),
-      .diff_cfg_axilite_wvalid     (difftest_cfg_axilite_wvalid),
-      .diff_cfg_axilite_wready     (difftest_cfg_axilite_wready),
-      .diff_cfg_axilite_bresp      (difftest_cfg_axilite_bresp),
-      .diff_cfg_axilite_bvalid     (difftest_cfg_axilite_bvalid),
-      .diff_cfg_axilite_bready     (difftest_cfg_axilite_bready),
-      .diff_cfg_axilite_araddr     (difftest_cfg_axilite_araddr),
-      .diff_cfg_axilite_arvalid    (difftest_cfg_axilite_arvalid),
-      .diff_cfg_axilite_arready    (difftest_cfg_axilite_arready),
-      .diff_cfg_axilite_rdata      (difftest_cfg_axilite_rdata),
-      .diff_cfg_axilite_rresp      (difftest_cfg_axilite_rresp),
-      .diff_cfg_axilite_rvalid     (difftest_cfg_axilite_rvalid),
-      .diff_cfg_axilite_rready     (difftest_cfg_axilite_rready),
+      .diff_ref_clk       (ref_clk_i),
+      .diff_ref_rstn      (difftest_ref_rstn),
+      .diff_host_clk      (difftest_pcie_clock),
+      .diff_to_host_en    (difftest_to_host_en),
+      .diff_ila_trigger   (io_host_ila_trigger),
+      `AXIS_CONNECT(diff_to_host_axis, difftest_to_host_axis),
+      `AXIS_CONNECT(diff_from_host_axis, difftest_from_host_axis),
+      `AXILITE_CONNECT(diff_cfg_axilite, difftest_cfg_axilite),
 `endif
-      .soc_dma_awready             (dma_core_awready),
-      .soc_dma_awvalid             (dma_core_awvalid),
-      .soc_dma_awid                (dma_core_awid),
-      .soc_dma_awaddr              (dma_core_awaddr),
-      .soc_dma_awlen               (dma_core_awlen),
-      .soc_dma_awsize              (dma_core_awsize),
-      .soc_dma_awburst             (dma_core_awburst),
-      .soc_dma_awlock              (dma_core_awlock),
-      .soc_dma_awcache             (dma_core_awcache),
-      .soc_dma_awprot              (dma_core_awprot),
-      .soc_dma_awqos               (dma_core_awqos),
-      .soc_dma_wready              (dma_core_wready),
-      .soc_dma_wvalid              (dma_core_wvalid),
-      .soc_dma_wdata               (dma_core_wdata),
-      .soc_dma_wstrb               (dma_core_wstrb),
-      .soc_dma_wlast               (dma_core_wlast),
-      .soc_dma_bready              (dma_core_bready),
-      .soc_dma_bvalid              (dma_core_bvalid),
-      .soc_dma_bid                 (dma_core_bid),
-      .soc_dma_bresp               (dma_core_bresp),
-      .soc_dma_arready             (dma_core_arready),
-      .soc_dma_arvalid             (dma_core_arvalid),
-      .soc_dma_arid                (dma_core_arid),
-      .soc_dma_araddr              (dma_core_araddr),
-      .soc_dma_arlen               (dma_core_arlen),
-      .soc_dma_arsize              (dma_core_arsize),
-      .soc_dma_arburst             (dma_core_arburst),
-      .soc_dma_arlock              (dma_core_arlock),
-      .soc_dma_arcache             (dma_core_arcache),
-      .soc_dma_arprot              (dma_core_arprot),
-      .soc_dma_arqos               (dma_core_arqos),
-      .soc_dma_rready              (dma_core_rready),
-      .soc_dma_rvalid              (dma_core_rvalid),
-      .soc_dma_rid                 (dma_core_rid),
-      .soc_dma_rdata               (dma_core_rdata),
-      .soc_dma_rresp               (dma_core_rresp),
-      .soc_dma_rlast               (dma_core_rlast),
-      .soc_jtag_tck                (jtag_tck),
-      .soc_jtag_tms                (jtag_tms),
-      .soc_jtag_tdi                (jtag_tdi),
-      .soc_jtag_tdo_data           (io_systemjtag_jtag_TDO_data),
-      .soc_jtag_tdo_driven         (io_systemjtag_jtag_TDO_driven),
-      .soc_jtag_reset              (~sys_rstn_io),
-      .soc_peri_awready            (cpu2cfg_s2m_awready),
-      .soc_peri_awvalid            (cpu2cfg_m2s_awvalid),
-      .soc_peri_awid               (cpu2cfg_m2s_awid),
-      .soc_peri_awaddr             (cpu2cfg_m2s_awaddr),
-      .soc_peri_awlen              (cpu2cfg_m2s_awlen),
-      .soc_peri_awsize             (cpu2cfg_m2s_awsize),
-      .soc_peri_awburst            (cpu2cfg_m2s_awburst),
-      .soc_peri_awlock             (cpu2cfg_m2s_awlock),
-      .soc_peri_awcache            (cpu2cfg_m2s_awcache),
-      .soc_peri_awprot             (cpu2cfg_m2s_awprot),
-      .soc_peri_awqos              (cpu2cfg_m2s_awqos),
-      .soc_peri_wready             (cpu2cfg_s2m_wready),
-      .soc_peri_wvalid             (cpu2cfg_m2s_wvalid),
-      .soc_peri_wdata              (cpu2cfg_m2s_wdata),
-      .soc_peri_wstrb              (cpu2cfg_m2s_wstrb),
-      .soc_peri_wlast              (cpu2cfg_m2s_wlast),
-      .soc_peri_bready             (cpu2cfg_m2s_bready),
-      .soc_peri_bvalid             (cpu2cfg_s2m_bvalid),
-      .soc_peri_bid                (cpu2cfg_s2m_bid),
-      .soc_peri_bresp              (cpu2cfg_s2m_bresp),
-      .soc_peri_arready            (cpu2cfg_s2m_arready),
-      .soc_peri_arvalid            (cpu2cfg_m2s_arvalid),
-      .soc_peri_arid               (cpu2cfg_m2s_arid),
-      .soc_peri_araddr             (cpu2cfg_m2s_araddr),
-      .soc_peri_arlen              (cpu2cfg_m2s_arlen),
-      .soc_peri_arsize             (cpu2cfg_m2s_arsize),
-      .soc_peri_arburst            (cpu2cfg_m2s_arburst),
-      .soc_peri_arlock             (cpu2cfg_m2s_arlock),
-      .soc_peri_arcache            (cpu2cfg_m2s_arcache),
-      .soc_peri_arprot             (cpu2cfg_m2s_arprot),
-      .soc_peri_arqos              (cpu2cfg_m2s_arqos),
-      .soc_peri_rready             (cpu2cfg_m2s_rready),
-      .soc_peri_rvalid             (cpu2cfg_s2m_rvalid),
-      .soc_peri_rid                (cpu2cfg_s2m_rid),
-      .soc_peri_rdata              (cpu2cfg_s2m_rdata),
-      .soc_peri_rresp              (cpu2cfg_s2m_rresp),
-      .soc_peri_rlast              (cpu2cfg_s2m_rlast),
-      .mem_awready                 (cpu2ddr_s2m_awready),
-      .mem_awvalid                 (cpu2ddr_m2s_awvalid),
-      .mem_awid                    (cpu2ddr_m2s_awid),
-      .mem_awaddr                  (cpu2ddr_m2s_awaddr),
-      .mem_awlen                   (cpu2ddr_m2s_awlen),
-      .mem_awsize                  (cpu2ddr_m2s_awsize),
-      .mem_awburst                 (cpu2ddr_m2s_awburst),
-      .mem_awlock                  (cpu2ddr_m2s_awlock),
-      .mem_awcache                 (cpu2ddr_m2s_awcache),
-      .mem_awprot                  (cpu2ddr_m2s_awprot),
-      .mem_awqos                   (cpu2ddr_m2s_awqos),
-      .mem_wready                  (cpu2ddr_s2m_wready),
-      .mem_wvalid                  (cpu2ddr_m2s_wvalid),
-      .mem_wdata                   (cpu2ddr_m2s_wdata),
-      .mem_wstrb                   (cpu2ddr_m2s_wstrb),
-      .mem_wlast                   (cpu2ddr_m2s_wlast),
-      .mem_bready                  (cpu2ddr_m2s_bready),
-      .mem_bvalid                  (cpu2ddr_s2m_bvalid),
-      .mem_bid                     (cpu2ddr_s2m_bid_mix),
-      .mem_bresp                   (cpu2ddr_s2m_bresp),
-      .mem_arready                 (cpu2ddr_s2m_arready),
-      .mem_arvalid                 (cpu2ddr_m2s_arvalid),
-      .mem_arid                    (cpu2ddr_m2s_arid),
-      .mem_araddr                  (cpu2ddr_m2s_araddr),
-      .mem_arlen                   (cpu2ddr_m2s_arlen),
-      .mem_arsize                  (cpu2ddr_m2s_arsize),
-      .mem_arburst                 (cpu2ddr_m2s_arburst),
-      .mem_arlock                  (cpu2ddr_m2s_arlock),
-      .mem_arcache                 (cpu2ddr_m2s_arcache),
-      .mem_arprot                  (cpu2ddr_m2s_arprot),
-      .mem_arqos                   (cpu2ddr_m2s_arqos),
-      .mem_rready                  (cpu2ddr_m2s_rready),
-      .mem_rvalid                  (cpu2ddr_s2m_rvalid),
-      .mem_rid                     (cpu2ddr_s2m_rid_mix),
-      .mem_rdata                   (cpu2ddr_s2m_rdata),
-      .mem_rresp                   (cpu2ddr_s2m_rresp),
-      .mem_rlast                   (cpu2ddr_s2m_rlast),
-      .soc_ext_intrs               (cpu_int_mix)
+      `AXI4_CONNECT(soc_dma, dma_core),
+      `AXI4_CONNECT(soc_peri, cpu2cfg),
+      `AXI4_CONNECT_CUSTOM(mem, cpu2ddr,
+                           cpu2ddr_awid, cpu2ddr_awaddr, cpu2ddr_bid_mix,
+                           cpu2ddr_arid, cpu2ddr_araddr, cpu2ddr_rid_mix),
+      .soc_jtag_tck       (jtag_tck),
+      .soc_jtag_tms       (jtag_tms),
+      .soc_jtag_tdi       (jtag_tdi),
+      .soc_jtag_tdo_data  (io_systemjtag_jtag_TDO_data),
+      .soc_jtag_tdo_driven(io_systemjtag_jtag_TDO_driven),
+      .soc_ext_intrs      (cpu_int_mix)
   );
 
   // -------------------------------------------------------------------------
@@ -908,82 +431,9 @@ module core_def (
       .UART_ARESETN       (uart_sclk_sync_rstn),
       .ACLK               (ref_clk_i),
       .ARESETN            (axi_bclk_sync_rstn),
-      .S00_AXI_araddr     (cpu2cfg_m2s_araddr),
-      .S00_AXI_arburst    (cpu2cfg_m2s_arburst),
-      .S00_AXI_arcache    (cpu2cfg_m2s_arcache),
-      .S00_AXI_arid       (cpu2cfg_m2s_arid),
-      .S00_AXI_arlen      (cpu2cfg_m2s_arlen),
-      .S00_AXI_arlock     (cpu2cfg_m2s_arlock),
-      .S00_AXI_arprot     (cpu2cfg_m2s_arprot),
-      .S00_AXI_arqos      (cpu2cfg_m2s_arqos),
-      .S00_AXI_arready    (cpu2cfg_s2m_arready),
-      .S00_AXI_arsize     (cpu2cfg_m2s_arsize),
-      .S00_AXI_arvalid    (cpu2cfg_m2s_arvalid),
-      .S00_AXI_awaddr     (cpu2cfg_m2s_awaddr),
-      .S00_AXI_awburst    (cpu2cfg_m2s_awburst),
-      .S00_AXI_awcache    (cpu2cfg_m2s_awcache),
-      .S00_AXI_awid       (cpu2cfg_m2s_awid),
-      .S00_AXI_awlen      (cpu2cfg_m2s_awlen),
-      .S00_AXI_awlock     (cpu2cfg_m2s_awlock),
-      .S00_AXI_awprot     (cpu2cfg_m2s_awprot),
-      .S00_AXI_awqos      (cpu2cfg_m2s_awqos),
-      .S00_AXI_awready    (cpu2cfg_s2m_awready),
-      .S00_AXI_awsize     (cpu2cfg_m2s_awsize),
-      .S00_AXI_awvalid    (cpu2cfg_m2s_awvalid),
-      .S00_AXI_bid        (cpu2cfg_s2m_bid),
-      .S00_AXI_bready     (cpu2cfg_m2s_bready),
-      .S00_AXI_bresp      (cpu2cfg_s2m_bresp),
-      .S00_AXI_bvalid     (cpu2cfg_s2m_bvalid),
-      .S00_AXI_rdata      (cpu2cfg_s2m_rdata),
-      .S00_AXI_rid        (cpu2cfg_s2m_rid),
-      .S00_AXI_rlast      (cpu2cfg_s2m_rlast),
-      .S00_AXI_rready     (cpu2cfg_m2s_rready),
-      .S00_AXI_rresp      (cpu2cfg_s2m_rresp),
-      .S00_AXI_rvalid     (cpu2cfg_s2m_rvalid),
-      .S00_AXI_wdata      (cpu2cfg_m2s_wdata),
-      .S00_AXI_wlast      (cpu2cfg_m2s_wlast),
-      .S00_AXI_wready     (cpu2cfg_s2m_wready),
-      .S00_AXI_wstrb      (cpu2cfg_m2s_wstrb),
-      .S00_AXI_wvalid     (cpu2cfg_m2s_wvalid),
+      `AXI4_CONNECT(S00_AXI, cpu2cfg),
 `ifdef UVHS
-      .UVHS_FLASH_AXI_araddr  (uvhs_flash_axi_araddr),
-      .UVHS_FLASH_AXI_arburst (uvhs_flash_axi_arburst),
-      .UVHS_FLASH_AXI_arcache (uvhs_flash_axi_arcache),
-      .UVHS_FLASH_AXI_arid    (uvhs_flash_axi_arid),
-      .UVHS_FLASH_AXI_arlen   (uvhs_flash_axi_arlen),
-      .UVHS_FLASH_AXI_arlock  (uvhs_flash_axi_arlock),
-      .UVHS_FLASH_AXI_arprot  (uvhs_flash_axi_arprot),
-      .UVHS_FLASH_AXI_arqos   (uvhs_flash_axi_arqos),
-      .UVHS_FLASH_AXI_arready (uvhs_flash_axi_arready),
-      .UVHS_FLASH_AXI_arsize  (uvhs_flash_axi_arsize),
-      .UVHS_FLASH_AXI_arvalid (uvhs_flash_axi_arvalid),
-      .UVHS_FLASH_AXI_awaddr  (uvhs_flash_axi_awaddr),
-      .UVHS_FLASH_AXI_awburst (uvhs_flash_axi_awburst),
-      .UVHS_FLASH_AXI_awcache (uvhs_flash_axi_awcache),
-      .UVHS_FLASH_AXI_awid    (uvhs_flash_axi_awid),
-      .UVHS_FLASH_AXI_awlen   (uvhs_flash_axi_awlen),
-      .UVHS_FLASH_AXI_awlock  (uvhs_flash_axi_awlock),
-      .UVHS_FLASH_AXI_awprot  (uvhs_flash_axi_awprot),
-      .UVHS_FLASH_AXI_awqos   (uvhs_flash_axi_awqos),
-      .UVHS_FLASH_AXI_awready (uvhs_flash_axi_awready),
-      .UVHS_FLASH_AXI_awsize  (uvhs_flash_axi_awsize),
-      .UVHS_FLASH_AXI_awvalid (uvhs_flash_axi_awvalid),
-      .UVHS_FLASH_AXI_bid     (uvhs_flash_axi_bid),
-      .UVHS_FLASH_AXI_bready  (uvhs_flash_axi_bready),
-      .UVHS_FLASH_AXI_bresp   (uvhs_flash_axi_bresp),
-      .UVHS_FLASH_AXI_bvalid  (uvhs_flash_axi_bvalid),
-      .UVHS_FLASH_AXI_rdata   (uvhs_flash_axi_rdata),
-      .UVHS_FLASH_AXI_rid     (uvhs_flash_axi_rid),
-      .UVHS_FLASH_AXI_rlast   (uvhs_flash_axi_rlast),
-      .UVHS_FLASH_AXI_rready  (uvhs_flash_axi_rready),
-      .UVHS_FLASH_AXI_rresp   (uvhs_flash_axi_rresp),
-      .UVHS_FLASH_AXI_rvalid  (uvhs_flash_axi_rvalid),
-      .UVHS_FLASH_AXI_wdata   (uvhs_flash_axi_wdata),
-      .UVHS_FLASH_AXI_wid     (uvhs_flash_axi_wid),
-      .UVHS_FLASH_AXI_wlast   (uvhs_flash_axi_wlast),
-      .UVHS_FLASH_AXI_wready  (uvhs_flash_axi_wready),
-      .UVHS_FLASH_AXI_wstrb   (uvhs_flash_axi_wstrb),
-      .UVHS_FLASH_AXI_wvalid  (uvhs_flash_axi_wvalid),
+      `AXI3_CONNECT(UVHS_FLASH_AXI, uvhs_flash_axi),
 `endif
       .SYS_CFG_APB_paddr  (syscfg_paddr),
       .SYS_CFG_APB_penable(syscfg_penable),
@@ -1008,41 +458,21 @@ module core_def (
       .UART_0_txd         (uart0_sout),
       .UART_0_txrdyn      (),
       .uart0_intc         (uart0_int),
-      .rom_axi_araddr     (rom_axi_araddr),
+      `AXI4_NOID_CONNECT(rom_axi, rom_axi),
       .rom_axi_arburst    (),
       .rom_axi_arcache    (),
-      .rom_axi_arlen      (rom_axi_arlen),
       .rom_axi_arlock     (),
       .rom_axi_arprot     (),
       .rom_axi_arqos      (),
-      .rom_axi_arready    (rom_axi_arready),
       .rom_axi_arregion   (),
       .rom_axi_arsize     (),
-      .rom_axi_arvalid    (rom_axi_arvalid),
-      .rom_axi_awaddr     (rom_axi_awaddr),
       .rom_axi_awburst    (),
       .rom_axi_awcache    (),
-      .rom_axi_awlen      (rom_axi_awlen),
       .rom_axi_awlock     (),
       .rom_axi_awprot     (),
       .rom_axi_awqos      (),
-      .rom_axi_awready    (rom_axi_awready),
       .rom_axi_awregion   (),
-      .rom_axi_awsize     (),
-      .rom_axi_awvalid    (rom_axi_awvalid),
-      .rom_axi_bready     (rom_axi_bready),
-      .rom_axi_bresp      (rom_axi_bresp),
-      .rom_axi_bvalid     (rom_axi_bvalid),
-      .rom_axi_rdata      (rom_axi_rdata),
-      .rom_axi_rlast      (rom_axi_rlast),
-      .rom_axi_rready     (rom_axi_rready),
-      .rom_axi_rresp      (rom_axi_rresp),
-      .rom_axi_rvalid     (rom_axi_rvalid),
-      .rom_axi_wdata      (rom_axi_wdata),
-      .rom_axi_wlast      (rom_axi_wlast),
-      .rom_axi_wready     (rom_axi_wready),
-      .rom_axi_wstrb      (rom_axi_wstrb),
-      .rom_axi_wvalid     (rom_axi_wvalid)
+      .rom_axi_awsize     ()
   );
 
 endmodule

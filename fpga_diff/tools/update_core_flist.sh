@@ -96,6 +96,7 @@ generate_uvhs_filelist() {
   local -a required_modules=()
   local -a common_files=(
     RST_SYNC.v
+    axi_macros.svh
     core_def_xdma.sv
     fpga_top_debug.sv
     sys_define.vh
@@ -143,15 +144,10 @@ generate_uvhs_filelist() {
       fi
       printf '+define+%s\n' "$host_define"
     fi
-    tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu"
+    tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu" "$core_rtl_dir/FpgaTop.sv"
     printf '+define+DDR4_16G_X8\n+define+DQ64\n+define+DDR4_2400\n'
     printf '+define+DQ=64\n+define+MICRON_DDR\n+define+DDR4_16Gbx8\n'
     printf '+define+DDR4\n+define+SRAM_SYN\n+define+DATA_VERSION=0\n'
-    if [[ $cpu == nutshell ]]; then
-      printf '+define+CPU_NUTSHELL\n'
-    elif [[ $cpu == boom ]]; then
-      printf '+define+CPU_BOOM\n'
-    fi
 
     printf '+incdir+%s\n' "$core_dir" "$core_rtl_dir"
     if [[ -d $core_generated_dir ]]; then
@@ -201,8 +197,7 @@ generate_uvhs_filelist() {
   fi
   if [[ $no_diff == 0 && $hostif == GBUS ]]; then
     required_modules+=(
-      uvhs_async_fifo
-      uvhs_axilite_cdc_bridge
+      gbus_axilite_cdc
       uvhs_gbus_axi_to_axis
       uvhs_gbus_c2h_dma
       uvhs_gbus_host_wrapper

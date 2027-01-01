@@ -18,8 +18,8 @@ on UVHS (`b0.f2` host path). General UVHS flow and XDMA options remain in
     (with built-in H2C legality guard) → `DifftestMemCtrl` (`H2CAXIs2Mem`,
     sequential DRAM load from `0x8000_0000`).
   - **BAR**: `generalBD` (`gbus_host_clk` / `rstn_sw4`) →
-    `uvhs_generalbd_axilite_bridge` → `uvhs_axilite_cdc_bridge` → `XDMAConfigBar`
-    (`sys_clk_i` / `sys_rstn`).
+    `uvhs_generalbd_axilite_bridge` → `gbus_axilite_cdc` (Vivado
+    `axi_clock_converter` DCP) → `HostConfigBar` (`sys_clk_i` / `sys_rstn`).
 - **Transport**: All GBus runs use the local `fpga-gbus-relay` daemon on the
   UVHS runtime host (`127.0.0.1`, linking `libuvgbus.so`) streaming MASK-COL +
   ZSTD slabs over TCP to a standard `fpga-host` (which has **zero**

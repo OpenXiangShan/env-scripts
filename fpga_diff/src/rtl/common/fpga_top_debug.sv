@@ -276,8 +276,8 @@ core_def core_def (
    .io_systemjtag_jtag_TMS       (JTAG_TMS),
    .io_systemjtag_jtag_TDI       (JTAG_TDI),
    .io_systemjtag_jtag_TDO_data  (io_systemjtag_jtag_TDO_data),
-   .io_systemjtag_jtag_TDO_driven(io_systemjtag_jtag_TDO_driven),
-   .io_systemjtag_reset          (~JTAG_TRSTn)
+   // JTAG resets with `sys_rstn_out` inside FpgaTop; keep physical JTAG_TRSTn pad constrained.
+   .io_systemjtag_jtag_TDO_driven(io_systemjtag_jtag_TDO_driven)
 `ifndef UVHS
    ,
    .DDR_CK_T                     (DDR0_CK_T),

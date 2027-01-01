@@ -1,3 +1,4 @@
+`include "axi_macros.svh"
 `ifndef NO_DIFF
 `include "DifftestMacros.svh"
 `endif
@@ -10,36 +11,35 @@
 // (uvhs_gbus_c2h_dma).
 //
 // Clock domains:
-//   - SimTop's HostEndpoint (C2H) and DifftestMemCtrl (H2C) already cross
+//   - FpgaTop's HostEndpoint (C2H) and DifftestMemCtrl (H2C) already cross
 //     internally between the CPU/ref clock and difftest_pcie_clock, which
 //     core_def drives with gbus_host_clk.
-//   - XDMAConfigBar runs on sys_clk_i (ref_clk_i), so GeneralBD AXI-Lite
-//     crosses gbus_host_clk <-> sys_clk_i via uvhs_axilite_cdc_bridge.
+//   - HostConfigBar runs on ref_clk (ref_clk_i), so GeneralBD AXI-Lite
+//     crosses gbus_host_clk <-> ref_clk via Vivado IP `gbus_axilite_cdc`.
 module uvhs_gbus_host_wrapper (
-    input  wire        sys_clk_i,
-    input  wire        sys_rstn,
-    // Always-running GBus host clock (dev_clk_i / clk6_p) and its reset.
+    input  wire        ref_clk,
+    input  wire        ref_rstn,
+    // Always-running GBus host clock (gbus_clk_wiz / clk7_p) and its reset.
     input  wire        gbus_host_clk,
-    input  wire        rstn_sw4,
-    // Host startup state from the shared core startup synchronizer (gbus_host_clk).
-    input  wire        cpu_rstn_pcie,
-    input  wire        difftest_stream_enable_pcie,
+    input  wire        host_rstn,
+    // C2H to-host stream enable from DifftestFpgaCtrl (gbus_host_clk domain; low resets capture).
+    input  wire        to_host_en,
 
-    // DiffTest C2H stream from SimTop HostEndpoint (gbus_host_clk domain).
-    input  wire        difftest_to_host_axis_tvalid_io,
+    // DiffTest C2H stream from FpgaTop HostEndpoint (gbus_host_clk domain).
+    input  wire        difftest_to_host_axis_tvalid,
     input  wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] difftest_to_host_axis_tdata,
     input  wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_to_host_axis_tkeep,
     input  wire        difftest_to_host_axis_tlast,
-    output wire        difftest_to_host_axis_tready_io,
+    output wire        difftest_to_host_axis_tready,
 
-    // DiffTest H2C stream into SimTop DifftestMemCtrl (gbus_host_clk domain).
+    // DiffTest H2C stream into FpgaTop DifftestMemCtrl (gbus_host_clk domain).
     input  wire        difftest_from_host_axis_tready,
     output wire        difftest_from_host_axis_tvalid,
     output wire [`CONFIG_DIFFTEST_HOST_AXIS_WIDTH-1:0] difftest_from_host_axis_tdata,
     output wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_from_host_axis_tkeep,
     output wire        difftest_from_host_axis_tlast,
 
-    // DiffTest configuration AXI-Lite into SimTop XDMAConfigBar (sys_clk_i domain).
+    // DiffTest configuration AXI-Lite into FpgaTop HostConfigBar (ref_clk domain).
     output wire [31:0] difftest_cfg_axilite_awaddr,
     output wire        difftest_cfg_axilite_awvalid,
     input  wire        difftest_cfg_axilite_awready,
@@ -63,27 +63,10 @@ module uvhs_gbus_host_wrapper (
   localparam [31:0] C2H_RING_BYTES    = 32'h0010_0000;
 
   // Host-clock AXI-Lite emitted by the GeneralBD register bridge.
-  wire [31:0] XDMA_AXI_LITE_awaddr;
-  wire [2:0]  XDMA_AXI_LITE_awprot;
-  wire        XDMA_AXI_LITE_awvalid;
-  wire        XDMA_AXI_LITE_awready;
-  wire [31:0] XDMA_AXI_LITE_wdata;
-  wire [3:0]  XDMA_AXI_LITE_wstrb;
-  wire        XDMA_AXI_LITE_wvalid;
-  wire        XDMA_AXI_LITE_wready;
-  wire [1:0]  XDMA_AXI_LITE_bresp;
-  wire        XDMA_AXI_LITE_bvalid;
-  wire        XDMA_AXI_LITE_bready;
-  wire [31:0] XDMA_AXI_LITE_araddr;
-  wire [2:0]  XDMA_AXI_LITE_arprot;
-  wire        XDMA_AXI_LITE_arvalid;
-  wire        XDMA_AXI_LITE_arready;
-  wire [31:0] XDMA_AXI_LITE_rdata;
-  wire [1:0]  XDMA_AXI_LITE_rresp;
-  wire        XDMA_AXI_LITE_rvalid;
-  wire        XDMA_AXI_LITE_rready;
+  `AXILITE_WIRES(gbus_axilite, 32, 32);
+  wire [2:0] gbus_axilite_awprot;
+  wire [2:0] gbus_axilite_arprot;
 
-  wire        difftest_c2h_rstn = cpu_rstn_pcie & difftest_stream_enable_pcie;
   wire        gbus_cfg_wr_en;
   wire [15:0] gbus_cfg_wr_addr;
   wire [31:0] gbus_cfg_wdata;
@@ -124,7 +107,7 @@ module uvhs_gbus_host_wrapper (
   wire [255:0] gbus_sysbus_to_generalbd;
 
   // GeneralBD local address decode (window starts at 0x1000):
-  //   0x0000..0x003c -> XDMAConfigBar (16 registers)
+  //   0x0000..0x003c -> HostConfigBar (16 registers)
   //   0x1200..0x1254 -> C2H dual-slot engine
   wire gbus_c2h_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
       ((gbus_cfg_local_wr_addr == 16'h1204) ||
@@ -146,13 +129,9 @@ module uvhs_gbus_host_wrapper (
       .SLOT_STRIDE_BYTES (C2H_SLOT_STRIDE)
   ) U_GBUS_C2H_DMA (
       .clk           (gbus_host_clk),
-      .rstn          (rstn_sw4),
-      .stream_rstn   (difftest_c2h_rstn),
-      .s_tdata       (difftest_to_host_axis_tdata),
-      .s_tkeep       (difftest_to_host_axis_tkeep),
-      .s_tlast       (difftest_to_host_axis_tlast),
-      .s_tvalid      (difftest_to_host_axis_tvalid_io),
-      .s_tready      (difftest_to_host_axis_tready_io),
+      .rstn          (host_rstn),
+      .stream_rstn   (to_host_en),
+      `AXIS_CONNECT(s, difftest_to_host_axis),
       .cfg_wr_en     (gbus_c2h_cfg_wr_en),
       .cfg_wr_addr   (gbus_cfg_local_wr_addr),
       .cfg_wdata     (gbus_cfg_wdata),
@@ -182,7 +161,7 @@ module uvhs_gbus_host_wrapper (
       .C2H_RING_BYTES (C2H_RING_BYTES)
   ) U_GBUS_H2C_AXIS (
       .clk       (gbus_host_clk),
-      .rstn      (rstn_sw4),
+      .rstn      (host_rstn),
       .s_awid    (gbus_axi_awid),
       .s_awaddr  (gbus_axi_awaddr),
       .s_awlen   (gbus_axi_awlen),
@@ -200,16 +179,12 @@ module uvhs_gbus_host_wrapper (
       .s_bresp   (gbus_axi_bresp),
       .s_bvalid  (gbus_axi_bvalid),
       .s_bready  (gbus_axi_bready),
-      .m_tvalid  (difftest_from_host_axis_tvalid),
-      .m_tdata   (difftest_from_host_axis_tdata),
-      .m_tkeep   (difftest_from_host_axis_tkeep),
-      .m_tlast   (difftest_from_host_axis_tlast),
-      .m_tready  (difftest_from_host_axis_tready)
+      `AXIS_CONNECT(m, difftest_from_host_axis)
   );
 
   uvhs_generalbd_axilite_bridge U_GBUS_CONFIG_BRIDGE (
       .clk           (gbus_host_clk),
-      .rstn          (rstn_sw4),
+      .rstn          (host_rstn),
       .gbd_wr_en     (gbus_axil_cfg_wr_en),
       .gbd_wr_addr   (gbus_cfg_local_wr_addr),
       .gbd_wdata     (gbus_cfg_wdata),
@@ -217,32 +192,16 @@ module uvhs_gbus_host_wrapper (
       .gbd_rd_addr   (gbus_cfg_local_rd_addr),
       .gbd_rdata     (gbus_axil_cfg_rdata),
       .gbd_rdata_vld (gbus_axil_cfg_rdata_vld),
-      .axil_awaddr   (XDMA_AXI_LITE_awaddr),
-      .axil_awvalid  (XDMA_AXI_LITE_awvalid),
-      .axil_awready  (XDMA_AXI_LITE_awready),
-      .axil_wdata    (XDMA_AXI_LITE_wdata),
-      .axil_wstrb    (XDMA_AXI_LITE_wstrb),
-      .axil_wvalid   (XDMA_AXI_LITE_wvalid),
-      .axil_wready   (XDMA_AXI_LITE_wready),
-      .axil_bresp    (XDMA_AXI_LITE_bresp),
-      .axil_bvalid   (XDMA_AXI_LITE_bvalid),
-      .axil_bready   (XDMA_AXI_LITE_bready),
-      .axil_araddr   (XDMA_AXI_LITE_araddr),
-      .axil_arvalid  (XDMA_AXI_LITE_arvalid),
-      .axil_arready  (XDMA_AXI_LITE_arready),
-      .axil_rdata    (XDMA_AXI_LITE_rdata),
-      .axil_rresp    (XDMA_AXI_LITE_rresp),
-      .axil_rvalid   (XDMA_AXI_LITE_rvalid),
-      .axil_rready   (XDMA_AXI_LITE_rready)
+      `AXILITE_CONNECT(axil, gbus_axilite)
   );
-  assign XDMA_AXI_LITE_awprot = 3'b0;
-  assign XDMA_AXI_LITE_arprot = 3'b0;
+  assign gbus_axilite_awprot = 3'b0;
+  assign gbus_axilite_arprot = 3'b0;
   assign gbus_cfg_rdata     = gbus_axil_cfg_rdata_vld ? gbus_axil_cfg_rdata : gbus_c2h_cfg_rdata;
   assign gbus_cfg_rdata_vld = gbus_axil_cfg_rdata_vld | gbus_c2h_cfg_rdata_vld;
 
   generalBD U_GBUS_GENERALBD (
       .i_clk        (gbus_host_clk),
-      .i_rstn       (rstn_sw4),
+      .i_rstn       (host_rstn),
       .i_clk_en     (1'b1),
       .o_wr_en      (gbus_cfg_wr_en),
       .o_wr_addr    (gbus_cfg_wr_addr),
@@ -258,7 +217,7 @@ module uvhs_gbus_host_wrapper (
   uvw_general_bus U_GBUS_GENERAL_BUS (
       .dut_axi_aclk    (gbus_host_clk),
       .dut_axi_aclk_en (1'b1),
-      .dut_axi_aresetn (rstn_sw4),
+      .dut_axi_aresetn (host_rstn),
       .dut_axi_awid    (gbus_axi_awid),
       .dut_axi_awaddr  (gbus_axi_awaddr),
       .dut_axi_awlen   (gbus_axi_awlen),
@@ -301,54 +260,20 @@ module uvhs_gbus_host_wrapper (
       .sysbus_ghbd_i   (gbus_sysbus_to_generalbus)
   );
 
-  // GeneralBD AXI-Lite runs on gbus_host_clk (rstn_sw4); XDMAConfigBar runs on
-  // sys_clk_i (sys_rstn).
-  uvhs_axilite_cdc_bridge #(
-      .ADDR_WIDTH (32),
-      .DATA_WIDTH (32)
-  ) difftest_cfg_axilite_cdc (
-      .s_clk      (gbus_host_clk),
-      .s_resetn   (rstn_sw4),
-      .s_awaddr   (XDMA_AXI_LITE_awaddr),
-      .s_awprot   (XDMA_AXI_LITE_awprot),
-      .s_awvalid  (XDMA_AXI_LITE_awvalid),
-      .s_awready  (XDMA_AXI_LITE_awready),
-      .s_wdata    (XDMA_AXI_LITE_wdata),
-      .s_wstrb    (XDMA_AXI_LITE_wstrb),
-      .s_wvalid   (XDMA_AXI_LITE_wvalid),
-      .s_wready   (XDMA_AXI_LITE_wready),
-      .s_bresp    (XDMA_AXI_LITE_bresp),
-      .s_bvalid   (XDMA_AXI_LITE_bvalid),
-      .s_bready   (XDMA_AXI_LITE_bready),
-      .s_araddr   (XDMA_AXI_LITE_araddr),
-      .s_arprot   (XDMA_AXI_LITE_arprot),
-      .s_arvalid  (XDMA_AXI_LITE_arvalid),
-      .s_arready  (XDMA_AXI_LITE_arready),
-      .s_rdata    (XDMA_AXI_LITE_rdata),
-      .s_rresp    (XDMA_AXI_LITE_rresp),
-      .s_rvalid   (XDMA_AXI_LITE_rvalid),
-      .s_rready   (XDMA_AXI_LITE_rready),
+  // GeneralBD AXI-Lite runs on gbus_host_clk (host_rstn); HostConfigBar runs on
+  // ref_clk (ref_rstn).  Keep instance name `difftest_cfg_axilite_cdc` for
+  // UVHS partition.tcl / vivado_pre_opt.tcl matching.
+  gbus_axilite_cdc difftest_cfg_axilite_cdc (
+      .s_axi_aclk    (gbus_host_clk),
+      .s_axi_aresetn (host_rstn),
+      `AXILITE_CONNECT(s_axi, gbus_axilite),
+      .s_axi_awprot  (gbus_axilite_awprot),
+      .s_axi_arprot  (gbus_axilite_arprot),
 
-      .m_clk      (sys_clk_i),
-      .m_resetn   (sys_rstn),
-      .m_awaddr   (difftest_cfg_axilite_awaddr),
-      .m_awprot   (),
-      .m_awvalid  (difftest_cfg_axilite_awvalid),
-      .m_awready  (difftest_cfg_axilite_awready),
-      .m_wdata    (difftest_cfg_axilite_wdata),
-      .m_wstrb    (difftest_cfg_axilite_wstrb),
-      .m_wvalid   (difftest_cfg_axilite_wvalid),
-      .m_wready   (difftest_cfg_axilite_wready),
-      .m_bresp    (difftest_cfg_axilite_bresp),
-      .m_bvalid   (difftest_cfg_axilite_bvalid),
-      .m_bready   (difftest_cfg_axilite_bready),
-      .m_araddr   (difftest_cfg_axilite_araddr),
-      .m_arprot   (),
-      .m_arvalid  (difftest_cfg_axilite_arvalid),
-      .m_arready  (difftest_cfg_axilite_arready),
-      .m_rdata    (difftest_cfg_axilite_rdata),
-      .m_rresp    (difftest_cfg_axilite_rresp),
-      .m_rvalid   (difftest_cfg_axilite_rvalid),
-      .m_rready   (difftest_cfg_axilite_rready)
+      .m_axi_aclk    (ref_clk),
+      .m_axi_aresetn (ref_rstn),
+      `AXILITE_CONNECT(m_axi, difftest_cfg_axilite),
+      .m_axi_awprot  (),
+      .m_axi_arprot  ()
   );
 endmodule
