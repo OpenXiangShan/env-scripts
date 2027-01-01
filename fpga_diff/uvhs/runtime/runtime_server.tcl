@@ -370,7 +370,8 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks {db_path ""}} {
         set parent ""
         switch -exact -- $token {
             clk5_p - SOC_CLK_CTRL - inter_soc_clk - difftest_ref_clk -
-            cpu_clk_src_i - dbg_clk_buf - ref_clk_i - axi_bus_clk - sys_clk_i {
+            cpu_clk_src_i - dbg_clk_buf - ref_clk_i - bufg_ref_clk -
+            axi_bus_clk - sys_clk_i {
                 set parent clk5_p
             }
             clk8_p - RTC_CLK_CTRL - inter_rtc_clk - tmclk - tmclk_buf {

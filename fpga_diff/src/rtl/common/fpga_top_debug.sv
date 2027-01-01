@@ -103,7 +103,16 @@ assign tmclk_buf        = clk8_p;
 assign cqetmclk_buf     = clk6_p;
 assign dbg_clk_buf      = clk5_p;
 assign cpu_clk_src_i    = dbg_clk_buf;
+`ifdef NO_DIFF
 assign ref_clk_i        = cpu_clk_src_i;
+`else
+// Match SOC_CLK_CTRL with a parallel BUFGCE on ref_clk_i under clk5_p.
+(* DONT_TOUCH = "true" *) BUFGCE bufg_ref_clk (
+   .O  (ref_clk_i),
+   .I  (cpu_clk_src_i),
+   .CE (1'b1)
+);
+`endif
 assign dev_clk_i        = cqetmclk_buf;
 assign sys_rstn_to_core = rstn_sw6;
 assign cpu_rstn_to_core = rstn_sw5;

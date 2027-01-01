@@ -83,6 +83,9 @@ foreach {clock_name master_name cell_candidates} {
         core_def/U_CPU_TOP/u_difftest_ctrl/SOC_CLK_CTRL_UVin_bufgce_1
         core_def/U_CPU_TOP/SOC_CLK_CTRL_UVin_bufgce_1
     }
+    REF_CLK CPU_CLK_IN {
+        bufg_ref_clk
+    }
     RTC_GATED_CLK TMCLK {
         core_def/U_CPU_TOP/u_difftest_ctrl/RTC_CLK_CTRL_UVin_bufgce_1
         core_def/U_CPU_TOP/RTC_CLK_CTRL_UVin_bufgce_1
