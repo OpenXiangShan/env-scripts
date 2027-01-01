@@ -9,8 +9,8 @@ or JTAG commands.
 XDMA remains the default DiffTest host interface (and Vivado stays XDMA-only).
 `DIFFTEST_HOSTIF=GBUS` is an additive UVHS compile-time option (`DIFFTEST_HOST_GBUS`
 vs `DIFFTEST_HOST_XDMA`) that instantiates `uvhs/common/uvhs_gbus_host_wrapper.sv`
-as `core_def/U_GBUS_HOST` on `b0.f2`, leaving `SimTop` and the physical DDR path
-unchanged.
+as `core_def/U_GBUS_HOST` on `b0.f2` on VU19P (single-FPGA VP1902 defaults to
+`b0.f3`), leaving `FpgaTop` and the physical DDR path unchanged.
 
 See [GBUS.md](GBUS.md) for the GBus architecture, build/run commands, register
 map, and troubleshooting.
@@ -33,23 +33,6 @@ conversion. The UVHS flow only consumes that result.
 them. `uvhs_project` combines those inputs with the release RTL and FPGA-Diff
 wrappers in `<work>/rtl/filelist.f`, which the UVHS frontend reads directly.
 
-## GBus host paths
-
-The GBus C2H path uses the on-chip dual-slot URAM DMA engine (`uvhs_gbus_z16` zero-mask compression).
-GBus H2C converts GeneralBus AXI3 writes into the existing DifftestMemCtrl
-AXI-stream engine; `H2CAXIs2Mem` ignores AXI addresses and writes physical DRAM
-from `0x80000000` using `HOST_IO_H2C_SIZE_MB`. Both `HostEndpoint` (C2H) and
-`DifftestMemCtrl` (H2C) cross internally between the CPU/ref clock and
-`difftest_pcie_clock` (`gbus_host_clk`), so the GBus wrapper handles both AXIS
-streams directly in the `gbus_host_clk` domain and only bridges the GeneralBD
-AXI-Lite config BAR to `sys_clk_i`. GeneralBus port-0 reads go directly to
-`uvhs_gbus_c2h_dma` (serving `[0x0fb00000, 0x0fc00000)` and returning `DECERR`
-outside it), while port-0 writes go directly to `uvhs_gbus_axi_to_axis` (which
-enforces the H2C stream contract—rejecting non-INCR, narrow/oversize,
-unaligned, 4 KiB-crossing, partial-WSTRB, out-of-port, and aperture-overlapping
-writes with `SLVERR`). Host DMA offsets wrap inside `[0, 0x0fb00000)` below the
-C2H aperture.
-
 ## Build
 
 ```sh
@@ -60,7 +43,27 @@ make uvhs CPU=<design> CORE_DIR=/path/to/release/build \
 # Optional GBus host interface
 make uvhs CPU=<design> CORE_DIR=/path/to/release/build \
   DIFFTEST_HOSTIF=GBUS RTL_INCLUDE=/path/to/extra.f SUFFIX=<tag>
+
+# VP1902 GBus or standalone NO_DIFF build
+make uvhs UVHS_PLATFORM=VP1902 CPU=<design> CORE_DIR=/path/to/release/build \
+  DIFFTEST_HOSTIF=GBUS SUFFIX=<tag>
+make uvhs UVHS_PLATFORM=VP1902 CPU=<design> CORE_DIR=/path/to/release/build \
+  NO_DIFF=1 SUFFIX=<tag>
 ```
+
+### Platforms: `VU19P` (default) vs `VP1902`
+
+| Aspect | `UVHS_PLATFORM=VU19P` (default) | `UVHS_PLATFORM=VP1902` |
+| --- | --- | --- |
+| Vendor platform / shell | Hejian UVHS-1 `U2.2` / `uv_shell` | Hejian UVHS-2 `V1` / `uvhs2_shell` |
+| Host / standalone modes | `XDMA` (default), `GBUS`, `NO_DIFF=1` | `GBUS`, `NO_DIFF=1` (`XDMA` rejected at preflight) |
+| Default FPGAs & `GBUS_FPGA` | `b0.f0 b0.f1 b0.f2` (`U_GBUS_HOST` on `b0.f2`, `GBUS_FPGA=2`) | Single `b0.f3` (`GBUS_FPGA=3`) or dual `b0.f2 b0.f3` (APCP, `GBUS_FPGA=2`) |
+| Board template & DDR | External `UVHS_TEMPLATE_DIR` & `UVHS_UVW_AXI4_TO_DDR4_SRC` | On-board NoC `axi2ddr_noc` & Versal IPs from `$UV_ROOT` (no external dirs) |
+| `clk7_p` & GBus host clock | 80 MHz DDR refclk → `gbus_clk_wiz` 100 MHz | Dedicated 100 MHz `clk7_p` direct (omitted under `NO_DIFF=1`) |
+| Runtime & shared-box isolation | `load_db` + `config -clock -default`, `BIND_UART=1` | `UVHS_RUNTIME_TO` occupancy check (`link down false`), `remapping_enable`, design-bound clocks only (`UVHS_VP1902_GLOBAL_CLOCKS="14 15 16 17"`, optional `UVHS_CPU_FREQ_HZ`), `BIND_UART=0` |
+
+`NO_DIFF=1` automatically disables default UHD probes on both platforms because
+`io_host_ila_trigger` is tied low.
 
 `RTL_INCLUDE` is optional. `uvhs` is the stable build entry point: it runs the
 frontend and backend in order, generates the per-FPGA bitstreams, and commits
@@ -68,13 +71,15 @@ the runtime database.
 
 `uvhs_project` performs these steps:
 
-1. Copies the vendor board template into an isolated work directory.
-2. Prepares repository-owned Vivado IP. `data_bridge` is instantiated in every
-   DiffTest build and is always exported; only `xdma_ep` is XDMA-specific. GBus
-   instead generates the 256-bit GeneralBus and GeneralBD checkpoints from the
-   local UVHS installation, while XDMA keeps the existing 64-bit GeneralBus used
-   by the UVHS flash path.
-3. Imports the selected DDR DCP and validates its AXI width.
+1. On VU19P, copies the vendor board template into an isolated work directory.
+2. Prepares repository-owned Vivado IP (`blk_mem_gen_0`, `AXI_bridge`, and
+   `xdma_ep` for VU19P XDMA builds; `gbus_axilite_cdc`, plus `gbus_clk_wiz` on
+   VU19P, for GBus builds). GBus generates the 256-bit GeneralBus and GeneralBD
+   checkpoints from the local UVHS installation, while XDMA and `NO_DIFF=1` keep
+   the 64-bit GeneralBus used by the UVHS flash path. A `.uvhs_ip_config` stamp
+   guards against reusing stale IP DCPs after changing platform, host interface,
+   `NO_DIFF`, or DDR parameters; rerun with `UVHS_EXPORT_IP_FORCE=1` to rebuild.
+3. Imports or generates the selected DDR DCP and validates its AXI width.
 4. Builds the complete RTL file list and checks the expected top module.
 
 `uvhs_frontend` then:
@@ -89,15 +94,19 @@ the selected CPU and release directory, UVHS/Vivado executables, repository
 helper scripts, board-template files, and the external DDR directory. This
 keeps a missing input from being discovered after a multi-hour run has started.
 
-IP preparation intentionally retains two files. `prepare_ip.sh` is the outer
-orchestrator for repository Vivado IP, generated GeneralBus/GeneralBD
-checkpoints, and an external DDR checkpoint. The child
-`export_vivado_ip.tcl` must run inside Vivado because it uses project, IP, BD,
-and checkpoint commands. Owned GBus RTL lives in `uvhs/common` and is added to
-the UVHS file list only when `DIFFTEST_HOSTIF=GBUS`. AXI-Lite config BAR clock
-crossing uses the Vivado `axi_clock_converter` IP (`gbus_axilite_cdc.dcp`,
-exported alongside `gbus_clk_wiz.dcp` by `export_vivado_ip.tcl` and imported as
-a UVHS blackbox).
+IP preparation is split into `compilation/prepare_ip.sh` (the outer
+orchestrator for the `.uvhs_ip_config` stamp, repository Vivado IP, and shared
+GeneralBus/GeneralBD helpers), `platforms/{vu19p,vp1902}/prepare_ip.sh`
+(platform-specific GeneralBus/GeneralBD hooks plus external DDR checkpoint
+import on VU19P or on-board `axi2ddr_noc` generation on VP1902), and the child
+`export_vivado_ip.tcl` (which must run inside Vivado because it uses project,
+IP, BD, and checkpoint commands). Owned GBus RTL lives in `uvhs/common` and is
+added to the UVHS file list only when `DIFFTEST_HOSTIF=GBUS`. On VU19P, the
+AXI-Lite config BAR clock crossing uses Vivado `axi_clock_converter`
+(`gbus_axilite_cdc.dcp`, exported alongside `gbus_clk_wiz.dcp` by
+`export_vivado_ip.tcl` and imported as a UVHS blackbox); on VP1902,
+`gbus_axilite_cdc` uses a 2-clock SmartConnect BD and `gbus_host_clk` is driven
+directly from `clk7_p` without `gbus_clk_wiz`.
 
 `uvhs_backend` follows the vendor implementation sequence: clock inference and
 transformation, remap, partition, localization, system routing, FPGA PnR,
@@ -116,10 +125,12 @@ experiments. `UVHS_EXPORT_IP_FORCE=1` regenerates cached Vivado and generalBus
 IP. `uvhs_clean` removes only the selected work directory and refuses to run
 while its runtime session is active.
 
-The default topology keeps the XiangShan CHI/CMN memory path, configuration
-bridge, runtime flash interface, syscfg, and boot ROM with user DDR on B0/F0.
-The physical UV_FMCH_FLASH USB-UART remains on B0/F1, while the core, DiffTest
-endpoint, and XDMA host path stay on B0/F2. The timer source/sink CDC boundary
+On VU19P, the default topology keeps the XiangShan CHI/CMN memory path,
+configuration bridge, runtime flash interface, syscfg, and boot ROM with user
+DDR on B0/F0. The physical UV_FMCH_FLASH USB-UART remains on B0/F1, while the
+core, DiffTest endpoint, and XDMA host path stay on B0/F2. (On VP1902,
+single-FPGA builds default to `b0.f3`, and dual-FPGA builds use `mem=b0.f3`
+and `host=b0.f2` over APCP cables.) The timer source/sink CDC boundary
 also stays with the CPU-side path, while the 65-bit `syscnt` time bus and the
 DiffTest clock-enable signal use explicit direct F2-to-F0 routes. This avoids
 per-bit TDM skew on the time value. The remaining logic is partitioned
@@ -129,9 +140,11 @@ partition effort and the `uv_placer_balance_slrs` PnR strategy.
 UVHS drives the AXI UART16550 from `clk6_p` at a fixed 50 MHz. The CPU/SoC
 `clk5_p` frequency comes from the system sign-off result committed in the
 selected runtime database, so each partition and PnR result runs at its own
-reported frequency. The GBus DiffTest host interface derives a dedicated
-100 MHz free-running clock (`gbus_clk_wiz`) from the 80 MHz DDR reference
-clock (`clk7_p`), independent of CPU clock gating. The fixed UART
+reported frequency. On VU19P, the GBus DiffTest host interface derives a
+dedicated 100 MHz free-running clock (`gbus_clk_wiz`) from the 80 MHz DDR
+reference clock (`clk7_p`), independent of CPU clock gating. (On VP1902, GBus
+drives `gbus_host_clk` directly from a dedicated 100 MHz `clk7_p` without
+`gbus_clk_wiz`, and DDR uses the on-board NoC DDRMC.) The fixed UART
 clock matches the 50 MHz clock declared by the XiangShan FPGA device tree.
 
 `clk8_p` is then derived at a fixed 50:1 CPU-to-TMCLK
@@ -146,10 +159,13 @@ outputs and remain fixed by the selected DDR DCP.
 
 ```sh
 make uvhs_write_bitstream CPU=<design> SUFFIX=<tag>
+# VP1902 runtime (defaults UVHS_RUNTIME_TO to b0.f3; add NO_DIFF=1 for standalone builds)
+make uvhs_write_bitstream UVHS_PLATFORM=VP1902 CPU=<design> SUFFIX=<tag> \
+  [UVHS_RUNTIME_TO=b0.f3] [NO_DIFF=1]
 make uvhs_runtime_status CPU=<design> SUFFIX=<tag>
 make uvhs_halt_soc CPU=<design> SUFFIX=<tag>
 make uvhs_write_ddr CPU=<design> SUFFIX=<tag> WORKLOAD=/path/to/image.txt
-make uvhs_write_flash CPU=<design> SUFFIX=<tag> WORKLOAD=/path/to/image.bin
+make uvhs_write_flash CPU=<design> SUFFIX=<tag> WORKLOAD=/path/to/image.bin [UVHS_FLASH_INSTANCE=1]
 make uvhs_reset_cpu CPU=<design> SUFFIX=<tag>
 make uvhs_ila_arm CPU=<design> SUFFIX=<tag> TRIGGER=/path/to/trigger.ini
 make uvhs_ila_upload CPU=<design> SUFFIX=<tag>
@@ -173,18 +189,19 @@ runtime session with `uvhs_write_bitstream` so it reloads and downloads
 `hw.dat`.
 
 `host_env` exports ILA arm/upload and DDR fallback settings for `fpga-host`.
-With `BIND_UART=1` (the default), it also creates and exports a run-scoped UART
-bridge and rejects an already occupied physical UART; set `BIND_UART=0` to skip
-it. Upload clears ILA state before returning.
+With `BIND_UART=1` (the default on VU19P; `0` by default on VP1902), it also creates
+and exports a run-scoped UART bridge and rejects an already occupied physical
+UART; pass `BIND_UART=0` or `BIND_UART=1` explicitly to override. Upload clears
+ILA state before returning.
 Remote hooks source `REMOTE_ENV`, which defaults to
 `source ~/.bash_profile &&` and can be overridden by the caller.
 Internally, `ila_host_env.sh` generates the ILA/DDR hooks and `bind_uart.sh`
 generates the optional UART settings.
 
-`$FPGA_RUNTIME` does not control the Linux PCIe endpoint on `$FPGA_HOST`.
-Around every runtime download, the caller runs `pcie_remove` on `$FPGA_HOST`,
-runs `write_bitstream` on `$FPGA_RUNTIME`, and then runs `pcie_rescan` on
-`$FPGA_HOST`. The rescan waits for
+On VU19P XDMA setups, `$FPGA_RUNTIME` does not control the Linux PCIe endpoint
+on `$FPGA_HOST`. Around every runtime download, the caller runs `pcie_remove`
+on `$FPGA_HOST`, runs `write_bitstream` on `$FPGA_RUNTIME`, and then runs
+`pcie_rescan` on `$FPGA_HOST`. The rescan waits for
 `xdma-chr`, prints the endpoint and device nodes, and verifies access; an
 installed XDMA udev rule avoids a separate `sudo chmod`.
 
@@ -193,9 +210,12 @@ word width and calls `writemem -rtl`. It leaves the CPU halted until
 `uvhs_reset_cpu` is issued.
 
 `uvhs_write_flash` locates the compiled generalBus endpoint with
-`query -ipinfo -tclobj`, then writes through its AXI port (64-bit on XDMA;
-256-bit with 32-byte aligned transfers on GBus) and the existing 32-bit AXI
-flash bridge. The generalBus view starts at offset zero;
+`query -ipinfo -tclobj`, then writes through its AXI port (64-bit on XDMA and
+`NO_DIFF=1`; 256-bit with 32-byte aligned transfers on GBus) and the existing
+32-bit AXI flash bridge. When multiple generalBus instances share one FPGA
+(such as a single-FPGA VP1902 GBus build), pass `UVHS_FLASH_INSTANCE=<idx>` on the
+`uvhs_write_flash` command to select the flash endpoint. The generalBus view
+starts at offset zero;
 the CPU and normal JTAG address map are unchanged. A complete readback match
 is required before the command succeeds. The command holds the CPU while the
 boot image changes and releases it after the verified write; callers do not
@@ -224,7 +244,7 @@ The probe scripts describe compile-time instrumentation, not a runtime dump.
 For XiangShan/KMH XDMA builds, the frontend sources
 `compilation/probe_kmh.tcl` by default. This larger profile samples CPU and L2
 signals on
-`core_def.inter_soc_clk`, the gated clock connected to `SimTop.clock`. DDR and
+`core_def.inter_soc_clk`, the gated clock output from `FpgaTop.soc_clk_out`. DDR and
 host-trigger signals remain on their free-running host-clock domain, so the host
 trigger remains observable after the CPU clock stops. Its generated
 hierarchy must be checked before it is reused with a different XiangShan RTL
@@ -240,7 +260,7 @@ participate in a trigger condition.
 
 ```tcl
 set uvhs_ila_clock_path [string trim {
-    fpga_top_debug.core_def.sys_clk_i
+    fpga_top_debug.core_def.ref_clk_i
 }]
 set uvhs_ila_probe_paths {
     fpga_top_debug.core_def.cpu_rstn_io
@@ -436,23 +456,26 @@ before the UVHS timing worker reads it.
 | --- | --- |
 | `uvhs.mk` | Build and runtime target wiring. |
 | `../tools/update_core_flist.sh` | Shared Vivado/UVHS RTL file-list entry point. GBus adds `uvhs/common`. |
-| `common/` | Owned GBus RTL: Gray-pointer async FIFO, AXI-Lite CDC, GeneralBD bridge, guarded AXI-to-AXIS H2C converter, dual-slot URAM C2H engine, Z16 zero-mask compressor, and host wrapper. |
+| `common/` | Owned GBus RTL: GeneralBD bridge, guarded AXI-to-AXIS H2C converter, dual-slot URAM C2H engine, Z16 zero-mask compressor, and host wrapper. |
 | `../tools/rtl_filelist_lib.sh` | Nested file-list parsing and path resolution. |
-| `../src/tcl/common/{blk_mem_gen_0,AXI_bridge,data_bridge,xdma_ep}.tcl` | Shared Vivado IP/BD generators used by UVHS IP export and Vivado project creation. `data_bridge` is exported for both host modes; only `xdma_ep` is XDMA-specific. |
-| `compilation/flow_common.tcl` | Shared UVHS path, environment, and source helpers. |
+| `../src/tcl/common/{blk_mem_gen_0,AXI_bridge,xdma_ep}.tcl` | Shared Vivado IP/BD generators used by VU19P UVHS IP export and Vivado project creation. `xdma_ep` is XDMA-specific. |
+| `compilation/flow_common.tcl` | Shared UVHS path, platform dispatch, config, keep-FPGA, and source helpers. |
 | `compilation/frontend_run.tcl` | RTL/IP import, elaboration, and uvsyn frontend. |
 | `compilation/backend_run.tcl` | Fill-rate setup, partition, routing, PnR, and database commit. |
-| `compilation/assemble.tcl` | Assembles the FPGA set from the vendor board description. |
-| `compilation/partition.tcl` | Places memory/configuration on B0/F0 and the core/DiffTest/XDMA path on B0/F2. |
-| `compilation/assign_pin.tcl` | Physical UART daughter-card, clock, PCIe, JTAG, SD, and control pins. |
+| `compilation/export_vivado_ip.tcl` | Runs platform-selected XCI/BD/RTL exports inside Vivado. |
+| `compilation/prepare_ip.sh` | Config-stamp guard, Vivado IP orchestration, and shared GeneralBus/GeneralBD helpers. |
 | `compilation/timing.tcl` | External clock and asynchronous-group constraints. |
 | `compilation/vivado_pre_opt.tcl` | XDMA refclock and CDC constraints. |
-| `compilation/prepare_ip.sh` | Coordinates Vivado IP export, GeneralBus/GeneralBD generation, and external DDR import. |
-| `ip/gbus/README.md` | Documents the vendor sources used to generate GBus checkpoints. |
-| `compilation/export_vivado_ip.tcl` | Runs repository-owned XCI/BD exports inside Vivado. |
 | `compilation/probe_ila.tcl` | Minimal host-trigger UHD probe profile. |
 | `compilation/probe_kmh.tcl` | KMH debug UHD probe profile. |
-| `compilation/shell_compat.sh` | Generated launcher and signoff-constraint compatibility. |
+| `compilation/shell_compat.sh` | Generated launcher, worker-makefile, and signoff-constraint compatibility; also serves as the `.uvhs-compat-bin/make` wrapper symlink. |
+| `compilation/patched_vivado_compat.sh` | Single-token Bash launcher for `$UV_ROOT/bin/patched_vivado`. |
+| `platforms/vu19p/{board,assemble,assign_pin,partition,runtime}.tcl` | VU19P board definition, assembly, pin map, B0/F0+B0/F2 partition, and runtime init. |
+| `platforms/vu19p/prepare_ip.sh` | VU19P GeneralBus, GeneralBD, and external DDR DCP preparation hooks. |
+| `platforms/vp1902/{board,assemble,partition,runtime}.tcl` | VP1902 board definition, single/dual-FPGA APCP assembly, partition, and safe shared-box runtime init. |
+| `platforms/vp1902/prepare_ip.sh` | VP1902 GeneralBus, handshake GeneralBD, and on-board `axi2ddr_noc` preparation hooks. |
+| `platforms/vp1902/ip/{AXI_bridge.tcl,blk_mem_gen_0.sv,gbus_axilite_cdc.tcl,dual_port_ram.v,synth_gbd.tcl}` | Versal IP/BD replacements and `generalBD` TDPRAM synthesis sources for VP1902. |
+| `ip/gbus/README.md` | Documents the vendor sources used to generate GBus checkpoints. |
 | `runtime/uv_shell_exec_compat.sh` | Runtime library wrapper for UVHS shells and generated Python workers. |
 | `runtime/runtime_server.tcl` | Download, reset, DDR, flash, capture, and command service. |
 | `runtime/runtime_session.sh` | Process lifecycle and atomic command/result transport. |

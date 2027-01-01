@@ -8,14 +8,28 @@ usage() {
 
 patch_makefile() {
   local makefile=$1
+  local script_dir
+  local pv_compat
+  local uv_prefix
+  script_dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+  pv_compat=$script_dir/patched_vivado_compat.sh
+  uv_prefix='(/[^[:space:]]*/bin/|\$\{?UV_ROOT\}?/bin/|\$\(UV_ROOT\)/bin/|)'
 
   sed -E -i \
     -e 's/until[[:space:]]+sh[[:space:]]+-c/until bash -c/' \
-    -e 's#(^|[[:space:]&;@])(/[^[:space:]]*/bin/uv_shell)([[:space:]])#\1bash \2\3#g' \
-    -e 's#(^|[[:space:]&;@])(uv_shell)([[:space:]])#\1bash \2\3#g' \
-    -e 's#(^|[[:space:]&;(@])(bash[[:space:]]+)+(/[^[:space:]]*/bin/uv_shell)#\1bash \3#g' \
-    -e 's#(^|[[:space:]&;(@])(bash[[:space:]]+)+(uv_shell)#\1bash \3#g' \
+    -e 's#(bash[[:space:]]+)*(/[^[:space:]]*/bin/|\$\{?UV_ROOT\}?/bin/|\$\(UV_ROOT\)/bin/)patched_vivado#'"$pv_compat"'#g' \
+    -e 's#(^|[[:space:]&;@])('"$uv_prefix"'(uv_shell|uvhs2_shell))([[:space:]])#\1bash \2\5#g' \
+    -e 's#(^|[[:space:]&;(@])(bash[[:space:]]+)+('"$uv_prefix"'(uv_shell|uvhs2_shell))#\1bash \3#g' \
     "$makefile"
+}
+
+patch_makefile_if_needed() {
+  local makefile=$1
+  if [[ -f $makefile && -w $makefile && $makefile == */hw.dat/* ]]; then
+    if grep -Eq '(patched_vivado|uv_shell|uvhs2_shell|until[[:space:]]+sh[[:space:]]+-c)' "$makefile"; then
+      patch_makefile "$makefile"
+    fi
+  fi
 }
 
 patch_signoff_worker() {
@@ -133,7 +147,7 @@ wait_for_module_makefile() {
   for ((attempt = 0; attempt < 12000; attempt++)); do
     if [[ -f $module_makefile ]]; then
       patch_makefile "$module_makefile"
-      grep -Eq 'bash[[:space:]]+([^[:space:]]*/)?uv_shell[[:space:]]' \
+      grep -Eq 'bash[[:space:]]+([^[:space:]]*/)?(uv_shell|uvhs2_shell)[[:space:]]' \
         "$module_makefile" || {
           echo "ERROR: failed to select Bash for $module_makefile" >&2
           exit 1
@@ -162,6 +176,7 @@ patch_pnr_scripts() {
   }
   while IFS= read -r -d '' wrapper; do
     sed -i '1s|^#!/bin/sh$|#!/bin/bash|' "$wrapper"
+    patch_makefile "$wrapper"
     head -n 1 "$wrapper" | grep -Fxq '#!/bin/bash' || {
       echo "ERROR: unsupported generated wrapper shell: $wrapper" >&2
       exit 1
@@ -192,6 +207,46 @@ patch_pnr_scripts() {
   }
   echo "INFO: selected Bash in $wrapper_count wrappers and $makefile_count PnR Makefiles; patched $worker_count signoff workers"
 }
+
+run_make_compat() {
+  local work_dir=$PWD
+  local -a makefiles=()
+  local -a args=("$@")
+  local i arg dir_arg mf abs_mf
+
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    arg=${args[i]}
+    dir_arg=""
+    case "$arg" in
+      --) break ;;
+      -C|--directory) if ((i + 1 < ${#args[@]})); then ((i += 1)); dir_arg=${args[i]}; fi ;;
+      -C*) dir_arg=${arg#-C} ;;
+      --directory=*) dir_arg=${arg#--directory=} ;;
+      -f|--file|--makefile) if ((i + 1 < ${#args[@]})); then ((i += 1)); makefiles+=("${args[i]}"); fi ;;
+      -f*) makefiles+=("${arg#-f}") ;;
+      --file=*|--makefile=*) makefiles+=("${arg#*=}") ;;
+    esac
+    if [[ -n $dir_arg ]]; then
+      [[ $dir_arg == /* ]] && work_dir=$dir_arg || work_dir=$work_dir/$dir_arg
+    fi
+  done
+
+  ((${#makefiles[@]} > 0)) || makefiles=(Makefile)
+
+  for mf in "${makefiles[@]}"; do
+    [[ $mf == /* ]] || mf=$work_dir/$mf
+    if [[ -f $mf ]]; then
+      abs_mf=$(readlink -f -- "$mf" 2>/dev/null || true)
+      [[ -z $abs_mf ]] || patch_makefile_if_needed "$abs_mf"
+    fi
+  done
+
+  exec /usr/bin/make "$@"
+}
+
+if [[ ${0##*/} == make ]]; then
+  run_make_compat "$@"
+fi
 
 [[ $# -eq 2 ]] || usage
 case $1 in

@@ -33,8 +33,9 @@ module core_def (
     input                                      dev_clk_i,
     input                                      sys_rstn,
     input                                      cpu_rstn,
-    input                                      rstn_sw4,
+    input                                      rstn_sw4
 `ifdef XS_XDMA_EP
+    ,
     input  [`XDMA_PCIE_LANES-1:0]              pci_ep_rxn,
     input  [`XDMA_PCIE_LANES-1:0]              pci_ep_rxp,
     output [`XDMA_PCIE_LANES-1:0]              pci_ep_txn,
@@ -42,19 +43,20 @@ module core_def (
     input                                      pcie_ep_gt_ref_clk_n,
     input                                      pcie_ep_gt_ref_clk_p,
     output                                     pcie_ep_lnk_up,
-    input                                      pcie_ep_perstn,
+    input                                      pcie_ep_perstn
 `endif
 `ifdef XS_UART
+    ,
     output                                     uart0_sout,
-    input                                      uart0_sin,
+    input                                      uart0_sin
 `endif
+`ifndef UVHS
+    ,
     input                                      io_systemjtag_jtag_TCK,
     input                                      io_systemjtag_jtag_TMS,
     input                                      io_systemjtag_jtag_TDI,
     output                                     io_systemjtag_jtag_TDO_data,
-    output                                     io_systemjtag_jtag_TDO_driven
-`ifndef UVHS
-    ,
+    output                                     io_systemjtag_jtag_TDO_driven,
     output [`CONFIG_RANK_WIDTH-1:0]            DDR_CK_T,
     output [`CONFIG_RANK_WIDTH-1:0]            DDR_CK_C,
     output [`CONFIG_RANK_WIDTH-1:0]            DDR_CKE,
@@ -211,17 +213,25 @@ module core_def (
   `AXILITE_WIRES(difftest_cfg_axilite, 32, 32);
 
 `ifdef DIFFTEST_HOST_GBUS
-  // Dedicated 100 MHz GBus host clock derived from 80 MHz DDR refclk (clk7_p)
-  // via gbus_clk_wiz MMCM. Combine sys_rstn, rstn_sw4, and lock into one
-  // common active-low reset source synchronized into gbus_host_clk and ref_clk_i.
+  // Dedicated 100 MHz GBus host clock:
+  // - On VU19P, derived from 80 MHz DDR refclk (clk7_p) via gbus_clk_wiz MMCM.
+  // - On VP1902, clk7_p is driven directly as a dedicated 100 MHz global
+  //   clock because axi2ddr_noc does not consume clk7_p.
+  // Combine sys_rstn, rstn_sw4, and lock into one common active-low reset
+  // source synchronized into both gbus_host_clk and ref_clk_i.
   wire gbus_host_clk;
   wire gbus_clk_locked;
+`ifdef UVHS_VP1902
+  assign gbus_host_clk   = ddr_clk_p;
+  assign gbus_clk_locked = 1'b1;
+`else // VU19P
   gbus_clk_wiz u_gbus_clk_wiz (
       .clk_in1  (ddr_clk_p),
       .resetn   (rstn_sw4),
       .clk_out1 (gbus_host_clk),
       .locked   (gbus_clk_locked)
   );
+`endif // UVHS_VP1902
   wire gbus_cdc_rstn_async = sys_rstn & rstn_sw4 & gbus_clk_locked;
   (* ASYNC_REG = "TRUE" *) reg [2:0] gbus_rstn_sync_ff = 3'b000;
   always @(posedge gbus_host_clk or negedge gbus_cdc_rstn_async) begin
@@ -285,11 +295,17 @@ module core_def (
   wire [33:0] uvhs_ddr_araddr = cpu2ddr_araddr_off[33:0];
   wire [13:0] uvhs_ddr_bid;
   wire [13:0] uvhs_ddr_rid;
+`ifndef UVHS_VP1902 // VU19P
   wire        uvhs_ddr_user_rst;
+`endif
 
   assign cpu2ddr_bid         = {4'b0, uvhs_ddr_bid};
   assign cpu2ddr_rid         = {4'b0, uvhs_ddr_rid};
+`ifdef UVHS_VP1902
+  assign init_calib_complete = rstn_sw4;
+`else // VU19P
   assign init_calib_complete = rstn_sw4 & ~uvhs_ddr_user_rst;
+`endif // UVHS_VP1902
 
   uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
       .ddr4ip_dut_axi_aclk    (ref_clk_i),
@@ -302,6 +318,10 @@ module core_def (
       .ddr4ip_dut_axi_aclk_en (difftest_clock_gate_enable),
       .sysbus_ghbd_i          (256'b0),
       .sysbus_ghbd_o          (),
+`ifdef UVHS_VP1902
+      .sysbus_gsbd_i          (1024'b0),
+      .sysbus_gsbd_o          ()
+`else // VU19P
       .ddr4ip_ddr4_user_clk   (),
       .ddr4ip_ddr4_user_rst   (uvhs_ddr_user_rst),
       .FP_CLK_200M_P          (),
@@ -320,8 +340,9 @@ module core_def (
       .DDR4_DIMM_DQ           (),
       .DDR4_DIMM_DQS_N        (),
       .DDR4_DIMM_DQS_P        ()
+`endif // UVHS_VP1902
   );
-`else
+`else // Vivado
   wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_awaddr = cpu2ddr_awaddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
   wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_araddr = cpu2ddr_araddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
 
@@ -391,8 +412,13 @@ module core_def (
       .soc_jtag_tck       (jtag_tck),
       .soc_jtag_tms       (jtag_tms),
       .soc_jtag_tdi       (jtag_tdi),
+`ifdef UVHS
+      .soc_jtag_tdo_data  (),
+      .soc_jtag_tdo_driven(),
+`else
       .soc_jtag_tdo_data  (io_systemjtag_jtag_TDO_data),
       .soc_jtag_tdo_driven(io_systemjtag_jtag_TDO_driven),
+`endif
       .soc_ext_intrs      (cpu_int_mix)
   );
 
@@ -464,14 +490,18 @@ module core_def (
       .rom_axi_arlock     (),
       .rom_axi_arprot     (),
       .rom_axi_arqos      (),
+`ifndef UVHS_VP1902 // VU19P & Vivado
       .rom_axi_arregion   (),
+`endif
       .rom_axi_arsize     (),
       .rom_axi_awburst    (),
       .rom_axi_awcache    (),
       .rom_axi_awlock     (),
       .rom_axi_awprot     (),
       .rom_axi_awqos      (),
+`ifndef UVHS_VP1902 // VU19P & Vivado
       .rom_axi_awregion   (),
+`endif
       .rom_axi_awsize     ()
   );
 

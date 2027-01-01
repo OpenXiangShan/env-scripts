@@ -2,11 +2,41 @@ UVHS_ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 UVHS_COMPILATION_DIR := $(UVHS_ROOT_DIR)/uvhs/compilation
 UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 
+UVHS_PLATFORM ?= VU19P
+ifeq ($(filter VU19P VP1902,$(UVHS_PLATFORM)),)
+$(error UVHS_PLATFORM must be VU19P or VP1902, got '$(UVHS_PLATFORM)')
+endif
+
+ifeq ($(UVHS_PLATFORM),VP1902)
+UVHS_PLATFORM_SLUG := vp1902
+UVHS_KEEP_FPGAS ?= b0.f3
+UVHS_SHELL_BIN := uvhs2_shell
+UVHS_RT_SHELL_ARGS := -t runtime -device V1 -work
+UVHS_RUNTIME_TO ?= $(strip $(UVHS_KEEP_FPGAS))
+UVHS_BIND_UART_DEFAULT := 0
+else
+UVHS_PLATFORM_SLUG := vu19p
+UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
+UVHS_SHELL_BIN := uv_shell
+UVHS_RT_SHELL_ARGS := -rt_shell -workdir
+UVHS_RUNTIME_TO ?=
+UVHS_BIND_UART_DEFAULT := 1
+endif
+UVHS_PLATFORM_DIR := $(UVHS_ROOT_DIR)/uvhs/platforms/$(UVHS_PLATFORM_SLUG)
+UVHS_VP1902_GLOBAL_CLOCKS ?= 14 15 16 17
+
+ifeq ($(filter file undefined,$(origin BIND_UART)),)
+UVHS_EFFECTIVE_BIND_UART := $(BIND_UART)
+else
+UVHS_EFFECTIVE_BIND_UART := $(UVHS_BIND_UART_DEFAULT)
+endif
+
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
 DDR_ECC ?= 1
 # KMH is the XiangShan target; keep the larger CPU profile enabled by default.
-UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl)
+# NO_DIFF ties io_host_ila_trigger low, so disable the default probe script.
+UVHS_PROBE_TCL ?= $(if $(filter 1,$(NO_DIFF)),,$(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl))
 UVHS_PROBE_PATH := $(if $(strip $(UVHS_PROBE_TCL)),$(abspath $(UVHS_PROBE_TCL)),)
 UVHS_DDR_AXI_WIDTH ?= $(shell tclsh "$(UVHS_ROOT_DIR)/tools/cpu_axi_defines.tcl" --width "$(CPU)" "$(CORE_DIR)")
 UVHS_WORK_DIR := $(ENV_SCRIPTS_HOME)/$(PRJ_NAME)
@@ -14,7 +44,7 @@ UVHS_FILELIST := $(UVHS_WORK_DIR)/rtl/filelist.f
 
 UVHS_EXPORT_IP_FORCE ?= 0
 UVHS_EXPORT_IP_JOBS := $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
-UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
+UVHS_CPU_FREQ_HZ ?=
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
 
@@ -46,8 +76,11 @@ UVHS_ILA_USDB := $(UVHS_ILA_OUTPUT_DIR)/UvData.usdb
 UVHS_ILA_VCD := $(UVHS_ILA_OUTPUT_DIR)/UvData.vcd
 
 UVHS_TOOL_ENV = \
-	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH" \
+	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH:/sbin:/usr/sbin" \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
+	UVHS_PLATFORM="$(UVHS_PLATFORM)" \
+	UVHS_RUNTIME_TO="$(UVHS_RUNTIME_TO)" \
+	UVHS_CPU_FREQ_HZ="$(UVHS_CPU_FREQ_HZ)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
@@ -59,6 +92,7 @@ UVHS_FLOW_ENV = \
 	$(UVHS_TOOL_ENV) \
 	UVHS_FLOW=1 \
 	NO_DIFF="$(NO_DIFF)" \
+	UVHS_VP1902_GLOBAL_CLOCKS="$(UVHS_VP1902_GLOBAL_CLOCKS)" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
 	XDMA_LINK_WIDTH="$(XDMA_LINK_WIDTH)" \
 	DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
@@ -81,34 +115,64 @@ uvhs_preflight: check_project_name
 			[[ -n "$${!variable:-}" ]] || { echo "ERROR: $$variable is not set" >&2; exit 1; }; \
 		done; \
 		[[ -n "$(CPU)" ]] || { echo "ERROR: CPU is not set" >&2; exit 1; }; \
+		if [[ "$(UVHS_PLATFORM)" == "VP1902" && "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "XDMA" ]]; then \
+			echo "ERROR: UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1" >&2; exit 1; \
+		fi; \
 		for command in bash python3 gzip ldconfig; do \
-			command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
+			PATH="$$PATH:/sbin:/usr/sbin" command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
 		done; \
 		for executable in \
-			"$$UV_ROOT/bin/uv_shell" "$$UV_ROOT/bin/uv_shell_exec" \
+			"$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" "$$UV_ROOT/bin/uv_shell_exec" \
 			"$$UV_XILINX_VIVADO/bin/vivado" \
 			"$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
 			"$(UVHS_COMPILATION_DIR)/shell_compat.sh" \
+			"$(UVHS_COMPILATION_DIR)/patched_vivado_compat.sh" \
 			"$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
 			"$(UVHS_ROOT_DIR)/tools/update_core_flist.sh"; do \
 			[[ -x "$$executable" ]] || { echo "ERROR: executable not found: $$executable" >&2; exit 1; }; \
 		done; \
 		for file in \
 			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
-			"$(UVHS_COMPILATION_DIR)/partition.tcl" \
-			"$(UVHS_TEMPLATE_DIR)/Makefile" \
-			"$(UVHS_TEMPLATE_DIR)/script/1B_4F_HGC_assemble.tcl"; do \
+			"$(UVHS_PLATFORM_DIR)/board.tcl" \
+			"$(UVHS_PLATFORM_DIR)/assemble.tcl" \
+			"$(UVHS_PLATFORM_DIR)/partition.tcl" \
+			"$(UVHS_PLATFORM_DIR)/runtime.tcl" \
+			"$(UVHS_PLATFORM_DIR)/prepare_ip.sh"; do \
 			[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
 		done; \
-		for directory in "$(CORE_DIR)" "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
-			[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
-		done; \
+		[[ -d "$(CORE_DIR)" ]] || { echo "ERROR: directory not found: $(CORE_DIR)" >&2; exit 1; }; \
+		if [[ "$(UVHS_PLATFORM)" == "VP1902" ]]; then \
+			if [[ "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "GBUS" ]]; then \
+				for file in \
+					"$$UV_ROOT/platform/U2.2/Prototype/ips/gbd/generalBD/rtl/generalBD.v" \
+					"$$UV_ROOT/platform/V1/Prototype/ips/gbd/prepare_ip.py"; do \
+					[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
+				done; \
+			fi; \
+		else \
+			for file in \
+				"$(UVHS_PLATFORM_DIR)/assign_pin.tcl" \
+				"$(UVHS_TEMPLATE_DIR)/Makefile" \
+				"$(UVHS_TEMPLATE_DIR)/script/1B_4F_HGC_assemble.tcl"; do \
+				[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
+			done; \
+			for directory in "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
+				[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
+			done; \
+		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
 			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
 		fi'
 
+UVHS_PREPARE_IP_ARGS = \
+	"$(UVHS_ROOT_DIR)" "$(UVHS_WORK_DIR)" "$(CORE_DIR)" \
+	"$(UVHS_EXPORT_IP_JOBS)" "$(UVHS_EXPORT_IP_FORCE)" \
+	"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
+
 uvhs_prepare: uvhs_preflight
 	test -n "$(UVHS_WORK_DIR)"
+	$(UVHS_FLOW_ENV) bash "$(UVHS_COMPILATION_DIR)/prepare_ip.sh" --check-stamp \
+		$(UVHS_PREPARE_IP_ARGS)
 	rm -rf "$(UVHS_WORK_DIR)/script"
 	mkdir -p "$(UVHS_WORK_DIR)"
 	mkdir -p "$(UVHS_COMPAT_BIN)"
@@ -116,16 +180,24 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_COMPAT_BIN)/python"
 	ln -sfn "$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
 		"$(UVHS_COMPAT_BIN)/python3"
-	cp -a "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_WORK_DIR)/"
-	cp -f "$(UVHS_TEMPLATE_DIR)/Makefile" "$(UVHS_WORK_DIR)/Makefile"
+	if [ "$(UVHS_PLATFORM)" = "VP1902" ] || { [ "$(NO_DIFF)" != "1" ] && [ "$(DIFFTEST_HOSTIF)" = "GBUS" ]; }; then \
+		ln -sfn "$(UVHS_COMPILATION_DIR)/shell_compat.sh" \
+			"$(UVHS_COMPAT_BIN)/make"; \
+	else \
+		rm -f "$(UVHS_COMPAT_BIN)/make"; \
+	fi
+	if [ "$(UVHS_PLATFORM)" != "VP1902" ]; then \
+		cp -a "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_WORK_DIR)/" && \
+		cp -f "$(UVHS_TEMPLATE_DIR)/Makefile" "$(UVHS_WORK_DIR)/Makefile"; \
+	else \
+		rm -f "$(UVHS_WORK_DIR)/Makefile"; \
+	fi
 	mkdir -p "$(UVHS_WORK_DIR)/rtl/soc" "$(UVHS_WORK_DIR)/rtl/device/pcie"
 	$(UVHS_FLOW_ENV) bash "$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
-		"$(UVHS_ROOT_DIR)" "$(UVHS_WORK_DIR)" "$(CORE_DIR)" \
-		"$(UVHS_EXPORT_IP_JOBS)" "$(UVHS_EXPORT_IP_FORCE)" \
-		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
+		$(UVHS_PREPARE_IP_ARGS)
 
 uvhs_project: uvhs_prepare
-	NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+	UVHS_PLATFORM="$(UVHS_PLATFORM)" NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
@@ -133,8 +205,8 @@ uvhs_project: uvhs_prepare
 uvhs_frontend: uvhs_project
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
-		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
-		-s "$(UVHS_COMPILATION_DIR)/frontend_run.tcl" |& tee frontend_run.log; \
+		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
+		-s "$(UVHS_COMPILATION_DIR)/frontend_run.tcl" < /dev/null |& tee frontend_run.log; \
 		grep -Fxq UVHS_FRONTEND_SUCCESS frontend_run.log'
 
 # Keep frontend and backend serialized even when the caller enables parallel make.
@@ -146,8 +218,8 @@ uvhs_bitstream: uvhs
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
-		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
-		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" |& tee backend_run.log; \
+		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
+		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" < /dev/null |& tee backend_run.log; \
 		grep -Fxq UVHS_BACKEND_SUCCESS backend_run.log'
 
 # The process that downloads the database must retain its runtime ownership.
@@ -164,8 +236,8 @@ uvhs_write_bitstream:
 		"$(UVHS_RUNTIME_PID_FILE)" "$(UVHS_RUNTIME_READY_FILE)" \
 		"$(UVHS_RUNTIME_LOG)" "$(UVHS_RUNTIME_COMMAND_FILE)" \
 		"$(UVHS_RUNTIME_TIMEOUT)" \
-		bash "$$UV_ROOT/bin/uv_shell" -rt_shell \
-		-workdir "$(UVHS_RUNTIME_WORK_DIR)" \
+		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" $(UVHS_RT_SHELL_ARGS) \
+		"$(UVHS_RUNTIME_WORK_DIR)" \
 		-script "$(UVHS_RUNTIME_DIR)/runtime_server.tcl"
 
 uvhs_runtime_status:
@@ -192,7 +264,7 @@ uvhs_write_ddr:
 
 uvhs_write_flash:
 	test -f "$(WORKLOAD)"
-	$(call uvhs_runtime_command,write_flash "$(abspath $(WORKLOAD))" 0x0 0x8000)
+	$(call uvhs_runtime_command,write_flash "$(abspath $(WORKLOAD))" 0x0 0x8000$(if $(strip $(UVHS_FLASH_INSTANCE)), "$(UVHS_FLASH_INSTANCE)",))
 
 uvhs_stage_bitstream:
 	@test -n "$(FPGA_BIT_ARTIFACT_DIR)" && test "$(FPGA_BIT_ARTIFACT_DIR)" != "/" || { \
@@ -234,17 +306,21 @@ uvhs_host_env:
 		UVHS_ILA_TIMEOUT="$(UVHS_ILA_TIMEOUT)" \
 		UVHS_ILA_DEPTH="$(UVHS_ILA_DEPTH)" \
 		bash "$(UVHS_RUNTIME_DIR)/ila_host_env.sh"
-	@if [ "$(BIND_UART)" = 1 ]; then \
+	@if [ "$(UVHS_EFFECTIVE_BIND_UART)" = 1 ]; then \
 		FPGA_RUNTIME="$(FPGA_RUNTIME)" REMOTE_ENV="$(REMOTE_ENV)" \
 			bash "$(UVHS_RUNTIME_DIR)/bind_uart.sh"; \
 	fi
 
 uvhs_vcd:
-	test -x "$$UV_ROOT/uvd/uvs/bin/usdb2vcd"
 	test -s "$(UVHS_ILA_USDB)"
 	rm -f "$(UVHS_ILA_VCD)"
-	$(UVHS_TOOL_ENV) "$$UV_ROOT/uvd/uvs/bin/usdb2vcd" \
-		-i "$(UVHS_ILA_USDB)" -o "$(UVHS_ILA_VCD)"
+	@bash -c 'set -euo pipefail; \
+		usdb2vcd=""; \
+		for cand in "$$UV_ROOT/uvd/uvs/bin/usdb2vcd" "$$UV_ROOT/bin/usdb2vcd"; do \
+			if [[ -x "$$cand" ]]; then usdb2vcd="$$cand"; break; fi; \
+		done; \
+		[[ -n "$$usdb2vcd" ]] || { echo "ERROR: usdb2vcd not found under $$UV_ROOT/uvd or $$UV_ROOT/bin" >&2; exit 1; }; \
+		$(UVHS_TOOL_ENV) "$$usdb2vcd" -i "$(UVHS_ILA_USDB)" -o "$(UVHS_ILA_VCD)"'
 	test -s "$(UVHS_ILA_VCD)"
 	@echo "UVHS_ILA_VCD=$(UVHS_ILA_VCD)"
 
