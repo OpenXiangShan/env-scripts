@@ -1,5 +1,5 @@
 ################################################################################
-# Pin assignment for fpga_diff on the U2.2 VU19P platform.
+# Pin assignment for fpga_diff on the VU19P platform.
 #
 # CPU, PCIe, and low-speed debug I/O use b0.f2. UART0 uses the USB-UART on the
 # flash daughter card at b0.F1_FMC0. The user-DDR controller uses b0.f0.

@@ -2,6 +2,10 @@ UVHS_ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 UVHS_COMPILATION_DIR := $(UVHS_ROOT_DIR)/uvhs/compilation
 UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 
+UVHS_PLATFORM ?= VU19P
+UVHS_PLATFORM_SLUG := vu19p
+UVHS_PLATFORM_DIR := $(UVHS_ROOT_DIR)/uvhs/platforms/$(UVHS_PLATFORM_SLUG)
+
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
 DDR_ECC ?= 1
@@ -48,6 +52,7 @@ UVHS_ILA_VCD := $(UVHS_ILA_OUTPUT_DIR)/UvData.vcd
 UVHS_TOOL_ENV = \
 	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH" \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
+	UVHS_PLATFORM="$(UVHS_PLATFORM)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
@@ -81,6 +86,7 @@ uvhs_preflight: check_project_name
 			[[ -n "$${!variable:-}" ]] || { echo "ERROR: $$variable is not set" >&2; exit 1; }; \
 		done; \
 		[[ -n "$(CPU)" ]] || { echo "ERROR: CPU is not set" >&2; exit 1; }; \
+		case "$(UVHS_PLATFORM)" in VU19P) ;; *) echo "ERROR: UVHS_PLATFORM must be VU19P" >&2; exit 1 ;; esac; \
 		for command in bash python3 gzip ldconfig; do \
 			command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
 		done; \
@@ -95,7 +101,12 @@ uvhs_preflight: check_project_name
 		done; \
 		for file in \
 			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
-			"$(UVHS_COMPILATION_DIR)/partition.tcl" \
+			"$(UVHS_PLATFORM_DIR)/board.tcl" \
+			"$(UVHS_PLATFORM_DIR)/assemble.tcl" \
+			"$(UVHS_PLATFORM_DIR)/assign_pin.tcl" \
+			"$(UVHS_PLATFORM_DIR)/partition.tcl" \
+			"$(UVHS_PLATFORM_DIR)/runtime.tcl" \
+			"$(UVHS_PLATFORM_DIR)/prepare_ip.sh" \
 			"$(UVHS_TEMPLATE_DIR)/Makefile" \
 			"$(UVHS_TEMPLATE_DIR)/script/1B_4F_HGC_assemble.tcl"; do \
 			[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
@@ -109,6 +120,10 @@ uvhs_preflight: check_project_name
 
 uvhs_prepare: uvhs_preflight
 	test -n "$(UVHS_WORK_DIR)"
+	$(UVHS_FLOW_ENV) bash "$(UVHS_COMPILATION_DIR)/prepare_ip.sh" --check-stamp \
+		"$(UVHS_ROOT_DIR)" "$(UVHS_WORK_DIR)" "$(CORE_DIR)" \
+		"$(UVHS_EXPORT_IP_JOBS)" "$(UVHS_EXPORT_IP_FORCE)" \
+		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
 	rm -rf "$(UVHS_WORK_DIR)/script"
 	mkdir -p "$(UVHS_WORK_DIR)"
 	mkdir -p "$(UVHS_COMPAT_BIN)"
@@ -116,8 +131,8 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_COMPAT_BIN)/python"
 	ln -sfn "$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
 		"$(UVHS_COMPAT_BIN)/python3"
-	cp -a "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_WORK_DIR)/"
-	cp -f "$(UVHS_TEMPLATE_DIR)/Makefile" "$(UVHS_WORK_DIR)/Makefile"
+	cp -a "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_WORK_DIR)/" && \
+		cp -f "$(UVHS_TEMPLATE_DIR)/Makefile" "$(UVHS_WORK_DIR)/Makefile"
 	mkdir -p "$(UVHS_WORK_DIR)/rtl/soc" "$(UVHS_WORK_DIR)/rtl/device/pcie"
 	$(UVHS_FLOW_ENV) bash "$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
 		"$(UVHS_ROOT_DIR)" "$(UVHS_WORK_DIR)" "$(CORE_DIR)" \

@@ -67,27 +67,25 @@ proc uvhs::start_frontend_shell_compat {} {
         error "UVHS shell compatibility helper not found: $helper"
     }
     set module_makefile [file join [pwd] hw.dat Synthesis Uvsyn Script module.makefile]
-    if {[uvhs::env_or_default NO_DIFF 0] != 1 &&
-        [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
-        # Do not let the GBus compatibility helper keep the frontend output pipe
-        # open after uv_shell exits.
-        set module_log [file join [pwd] uvhs_module_shell_compat.log]
-        exec bash $helper wait-module $module_makefile > $module_log < /dev/null 2>@1 &
-    } else {
-        exec bash $helper wait-module $module_makefile &
-    }
+    # Do not let the background compatibility helper keep the frontend output
+    # pipe open after uv_shell exits.
+    set module_log [file join [pwd] uvhs_module_shell_compat.log]
+    exec bash $helper wait-module $module_makefile > $module_log < /dev/null 2>@1 &
     puts "INFO: started UVHS frontend shell compatibility helper"
 }
 
 create_working_space -force hw.dat
 set_option syn.computeFeCheckSum true
 
-set uvhs_no_diff [expr {[uvhs::env_or_default NO_DIFF 0] == 1}]
-set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
+set uvhs_cfg [uvhs::effective_config]
+set uvhs_no_diff [dict get $uvhs_cfg no_diff]
+set uvhs_hostif [dict get $uvhs_cfg hostif]
+set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
+uvhs::source_platform board.tcl
 
 set_parallel_option -max_threads 4 -max_processes 16 -label frontend
 set_parallel_option -max_threads 16 -label runtime
-if {!$uvhs_no_diff && $uvhs_hostif eq "GBUS"} {
+if {$uvhs_use_gbus_host} {
     # The GBus protected-IP worker makefiles use bash-only redirection.
     set ::env(SHELL) /bin/bash
     set ::env(MAKE) /usr/bin/make
@@ -108,10 +106,7 @@ set_option signal.uhd.sampling_clock.allow_local_clock true
 
 set design_top fpga_top_debug
 set ddr_inst_path ${design_top}.core_def.U_UVHS_UVW_AXI4_TO_DDR4
-create_system_design -name VU19P_X4 -platform U2.2
-
-uvhs::source_required assemble.tcl
-uvhs::source_required assign_pin.tcl
+uvhs::board::frontend_setup
 set probe_script [uvhs::env_or_default UVHS_PROBE_TCL ""]
 if {$probe_script ne ""} {
     set probe_script [file normalize $probe_script]
@@ -148,7 +143,7 @@ uvhs::import_blackbox uvw_general_bus \
 uvhs::import_ip uvw_axi4_to_ddr4 ./rtl/soc/uvw_axi4_to_ddr4.dcp \
     ./rtl/soc/uvw_axi4_to_ddr4_Stub.v \
     -clock_enable_pairs {ddr4ip_dut_axi_aclk ddr4ip_dut_axi_aclk_en 1} \
-    -script_file {prePlace ./script/uvw_axi4_to_ddr4_pblock.tcl}
+    {*}[uvhs::board::ddr_import_args]
 
 set filelist ./rtl/filelist.f
 if {![file exists $filelist]} {
@@ -160,7 +155,7 @@ uvhs::start_frontend_shell_compat
 synthesize_design -parallel_option frontend
 save_working_space
 uvhs::register_runtime_memory hw.dat $ddr_inst_path
-if {!$uvhs_no_diff && $uvhs_hostif eq "GBUS"} {
+if {$uvhs_use_gbus_host} {
     set fpga_diff_gbus_clk_file [file join hw.dat fpga_diff_gbus_host_clk_hz]
     set fpga_diff_gbus_clk_fp [open $fpga_diff_gbus_clk_file w]
     puts $fpga_diff_gbus_clk_fp $uvhs::gbus_host_clk_hz

@@ -4,9 +4,12 @@
 
 source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
 set_working_space hw.dat
-set uvhs_no_diff [expr {[uvhs::env_or_default NO_DIFF 0] == 1}]
-set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
-set uvhs_use_gbus_host [expr {!$uvhs_no_diff && $uvhs_hostif eq "GBUS"}]
+set uvhs_cfg [uvhs::effective_config]
+set uvhs_no_diff [dict get $uvhs_cfg no_diff]
+set uvhs_hostif [dict get $uvhs_cfg hostif]
+set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
+uvhs::source_platform board.tcl
+uvhs::source_platform partition.tcl
 
 set_parallel_option -max_threads 4 -max_processes 8 -label fpga
 
@@ -20,17 +23,16 @@ set_option clock.async_control.force_accept true
 set_option time.enable_sign_off true
 set_option time.incremental_sign_off true
 
-create_system_design -name VU19P_X4 -platform U2.2
-uvhs::source_required assemble.tcl
-
-set ::env(UVHS_ASSIGN_PIN_TOP) none
-uvhs::source_required assign_pin.tcl
-unset ::env(UVHS_ASSIGN_PIN_TOP)
+uvhs::board::backend_setup
 
 create_design -name test
 read_netlist
 link_design
-uvhs::source_required partition.tcl
+set uvhs_ddr_cell [get_cells -quiet {core_def/U_UVHS_UVW_AXI4_TO_DDR4}]
+if {[llength $uvhs_ddr_cell] != 1} {
+    error "expected one UVHS DUT DDR instance, got [llength $uvhs_ddr_cell]"
+}
+set fpga_diff_flash_fpga [uvhs::board::partition [lindex $uvhs_ddr_cell 0]]
 if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f2}} {
     error "partition.tcl did not record fpga_diff_flash_fpga"
 }
@@ -115,31 +117,62 @@ foreach {clock_name master_name cell_candidates} {
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
 }
 
+proc uvhs_run_clock_step {step_cmd allow_gbus_recovery has_gbus_host_payload_pins} {
+    if {!$allow_gbus_recovery} {
+        uplevel 1 [list $step_cmd]
+        return
+    }
+    # UVHS may terminate infer_clock/transform_clock on LAST_VALUE annotations
+    # emitted by protected GENERALBD/GENERAL_BUS models even after their exact
+    # payload pins have been ignored.  UVHS prints [TCK-104]/[TCK-123] to
+    # stdout and returns TCL_ERROR with an empty Tcl error result, so allow
+    # empty or explicit TCK-104/TCK-123/LAST_VALUE errors only when linked
+    # GBus host payload pins exist; propagate all other errors.
+    if {[catch {uplevel 1 [list $step_cmd]} step_err step_opts]} {
+        if {$has_gbus_host_payload_pins &&
+            ($step_err eq "" ||
+             [regexp -nocase {TCK-(104|123)|LAST_VALUE} $step_err])} {
+            puts "WARNING: UVHS protected GBus IP $step_cmd diagnostics retained; continuing after vendor-only error: $step_err"
+        } else {
+            return -options $step_opts $step_err
+        }
+    }
+}
+
 # The GBus protected IPs mark sysbus payload data bits with LAST_VALUE
 # metadata.  Those ports are payload data, not clock inputs.  UVHS must be
 # told to ignore this vendor annotation *before* infer_clock; applying the
 # option after infer_clock is too late because TCK-104/TCK-123 abort inference.
+set gbus_payload_pins {}
+set has_gbus_host_payload_pins 0
 if {$uvhs_use_gbus_host} {
     # Do not pass the complete pattern list as one braced argument.  UVHS
     # treats that as a single pattern containing spaces and returns no pins,
     # leaving the protected-IP LAST_VALUE payload annotations active.  Query
     # each hierarchical bus separately and merge the resulting collections.
-    set gbus_payload_pins {}
     # The UVHS object query does not expand bracketed bus wildcards after
     # linking (the exact indexed pin does exist).  Enumerate all bits and use
     # literal braced names, so config_clock receives the actual payload pins.
-    foreach gbus_payload_bus {
+    set gbus_payload_buses {
+        core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_i
+        core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_o
+    }
+    set gbus_host_buses {
         core_def/U_GBUS_HOST/U_GBUS_GENERALBD/gbd_sysbus_i
         core_def/U_GBUS_HOST/U_GBUS_GENERALBD/gbd_sysbus_o
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_i
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_o
-        core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_i
-        core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_o
-    } {
+    }
+    lappend gbus_payload_buses {*}$gbus_host_buses
+    foreach gbus_payload_bus $gbus_payload_buses {
+        set is_host_bus [expr {$gbus_payload_bus in $gbus_host_buses}]
         for {set gbus_payload_bit 0} {$gbus_payload_bit < 256} {incr gbus_payload_bit} {
             set matched_pin [get_pins -quiet [format {%s[%d]} $gbus_payload_bus $gbus_payload_bit]]
             if {[llength $matched_pin]} {
                 lappend gbus_payload_pins {*}$matched_pin
+                if {$is_host_bus} {
+                    set has_gbus_host_payload_pins 1
+                }
             }
         }
     }
@@ -158,28 +191,10 @@ if {$uvhs_use_gbus_host} {
         puts "WARNING: no linked GBus protected-IP sysbus payload pins before infer_clock"
     }
 }
-if {$uvhs_use_gbus_host} {
-    # UVHS P4 may terminate infer_clock on LAST_VALUE annotations emitted by
-    # protected GENERALBD/GENERAL_BUS models even after their exact payload
-    # pins have been registered with config_clock -ignore.  Preserve the
-    # original TCK diagnostics in the log and continue to partition/PnR: these
-    # ports are vendor-IP payload pins, not clocks in owned RTL.  Do not apply
-    # this recovery to the XDMA flow or to any user clock/CDC error.
-    if {[catch {infer_clock} gbus_infer_clock_error]} {
-        puts "WARNING: UVHS protected GBus IP infer_clock diagnostics retained; continuing after vendor-only error: $gbus_infer_clock_error"
-    }
-} else {
-    infer_clock
-}
+uvhs_run_clock_step infer_clock $uvhs_use_gbus_host $has_gbus_host_payload_pins
 report_clock -inferred
 fpga_diff_set_async_clock_groups
-if {$uvhs_use_gbus_host} {
-    if {[catch {transform_clock} gbus_transform_error]} {
-        puts "WARNING: UVHS protected GBus IP transform_clock diagnostics retained; continuing to partition/PnR: $gbus_transform_error"
-    }
-} else {
-    transform_clock
-}
+uvhs_run_clock_step transform_clock $uvhs_use_gbus_host $has_gbus_host_payload_pins
 set fill_rate_args {}
 foreach {option variable} {
     -lut UVHS_LUT_FILL_RATE

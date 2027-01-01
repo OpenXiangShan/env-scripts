@@ -5,21 +5,7 @@
 set uvhs_base_assemble ./script/1B_4F_HGC_assemble.tcl
 set uvhs_target_fpga b0.f2
 set uvhs_known_fpgas {b0.f0 b0.f1 b0.f2 b0.f3}
-set uvhs_keep_fpgas {}
-foreach uvhs_fpga [split [uvhs::env_or_default UVHS_KEEP_FPGAS $uvhs_target_fpga]] {
-    set uvhs_fpga [string tolower [string trim $uvhs_fpga]]
-    if {$uvhs_fpga ne "" && [lsearch -exact $uvhs_keep_fpgas $uvhs_fpga] < 0} {
-        lappend uvhs_keep_fpgas $uvhs_fpga
-    }
-}
-if {[lsearch -exact $uvhs_keep_fpgas $uvhs_target_fpga] < 0} {
-    lappend uvhs_keep_fpgas $uvhs_target_fpga
-}
-foreach uvhs_fpga $uvhs_keep_fpgas {
-    if {[lsearch -exact $uvhs_known_fpgas $uvhs_fpga] < 0} {
-        error "UVHS_KEEP_FPGAS contains unknown FPGA '$uvhs_fpga'"
-    }
-}
+set uvhs_keep_fpgas [uvhs::parse_keep_fpgas $uvhs_target_fpga $uvhs_target_fpga]
 
 if {![file exists $uvhs_base_assemble]} {
     error "missing base assembly file: $uvhs_base_assemble"

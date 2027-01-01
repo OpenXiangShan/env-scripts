@@ -2,12 +2,15 @@
 # Export Vivado IP/BD checkpoints for UVHS blackbox import.
 ################################################################################
 
+source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
+
 set origin_dir "."
 set out_dir "./uvhs_ip"
 set force 0
 set jobs 8
 set core_dir ""
 set hostif "XDMA"
+set platform "VU19P"
 set no_diff [expr {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1" ? 1 : 0}]
 
 proc print_help {} {
@@ -36,19 +39,23 @@ for {set i 0} {$i < $::argc} {incr i} {
 if {$hostif ni {XDMA GBUS}} {
     error "unsupported DiffTest host interface: $hostif"
 }
+if {$no_diff ni {0 1}} {
+    error "unsupported --no_diff value: $no_diff"
+}
+uvhs::source_platform board.tcl $platform
+set fpga_part [uvhs::board::part]
 
 set origin_dir [file normalize $origin_dir]
 set out_dir [file normalize $out_dir]
 if {$core_dir ne ""} {
     set core_dir [file normalize $core_dir]
 }
-set tcl_dir [file join $origin_dir src tcl common]
-set gbus_tcl_dir [file join $origin_dir uvhs ip gbus]
 set export_project_dir [file join $out_dir vivado_ip_export]
 set export_project [file join $export_project_dir vivado_ip_export.xpr]
 
 set ::vivado_version [version -short]
 set ::core_dir $core_dir
+set ::env(UVHS_FLOW) 1
 set ::env(DIFFTEST_HOSTIF) $hostif
 set ::env(NO_DIFF) $no_diff
 
@@ -63,8 +70,12 @@ file mkdir $export_project_dir
 
 if {[file exists $export_project]} {
     open_project $export_project
+    set current_part [get_property PART [current_project]]
+    if {$current_part ne $fpga_part} {
+        error "existing export project part '$current_part' does not match requested '$fpga_part'; rerun with UVHS_EXPORT_IP_FORCE=1"
+    }
 } else {
-    create_project vivado_ip_export $export_project_dir -part xcvu19p-fsva3824-2-e
+    create_project vivado_ip_export $export_project_dir -part $fpga_part
     set_property target_language Verilog [current_project]
     set_property simulator_language Mixed [current_project]
 }
@@ -321,24 +332,7 @@ proc export_bd_ip {name script out_file jobs force} {
     verify_checkpoint "BD $name" $out_file
 }
 
-set exports [list \
-    [list xci blk_mem_gen_0 [file join $tcl_dir blk_mem_gen_0.tcl] [file join $out_dir rtl soc blk_mem_gen_0.dcp]] \
-    [list bd  AXI_bridge    [file join $tcl_dir AXI_bridge.tcl]    [file join $out_dir rtl soc AXI_bridge.dcp]] \
-]
-if {$no_diff} {
-    puts "INFO: NO_DIFF=1; skipping XDMA and GBus DiffTest host IP export"
-} elseif {$hostif eq "XDMA"} {
-    lappend exports [list bd xdma_ep [file join $tcl_dir xdma_ep.tcl] \
-        [file join $out_dir rtl device pcie xdma_ep.dcp]]
-} else {
-    lappend exports [list xci gbus_clk_wiz \
-        [file join $gbus_tcl_dir gbus_clk_wiz.tcl] \
-        [file join $out_dir rtl soc gbus_clk_wiz.dcp]]
-    lappend exports [list xci gbus_axilite_cdc \
-        [file join $gbus_tcl_dir gbus_axilite_cdc.tcl] \
-        [file join $out_dir rtl soc gbus_axilite_cdc.dcp]]
-    puts "INFO: skip xdma_ep export for DiffTest host interface $hostif"
-}
+set exports [uvhs::board::export_list $origin_dir $out_dir $no_diff $hostif]
 
 set failed_exports [list]
 foreach item $exports {
