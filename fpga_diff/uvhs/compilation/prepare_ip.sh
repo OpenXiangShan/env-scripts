@@ -27,7 +27,8 @@ hostif=${DIFFTEST_HOSTIF:-XDMA}
 no_diff=${NO_DIFF:-0}
 case "$platform" in
   VU19P) platform_slug=vu19p ;;
-  *) echo "ERROR: UVHS_PLATFORM must be VU19P, got '$platform'" >&2; exit 64 ;;
+  VP1902) platform_slug=vp1902 ;;
+  *) echo "ERROR: UVHS_PLATFORM must be VU19P or VP1902, got '$platform'" >&2; exit 64 ;;
 esac
 case "$hostif" in
   XDMA|GBUS) ;;
@@ -37,6 +38,10 @@ case "$no_diff" in
   0|1) ;;
   *) echo "ERROR: NO_DIFF must be 0 or 1, got '$no_diff'" >&2; exit 64 ;;
 esac
+if [[ $platform == VP1902 && $no_diff == 0 && $hostif == XDMA ]]; then
+  echo "ERROR: UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1" >&2
+  exit 64
+fi
 case "$ddr_ecc" in
   0|1) ;;
   *) echo "ERROR: DDR_ECC must be 0 or 1" >&2; exit 64 ;;

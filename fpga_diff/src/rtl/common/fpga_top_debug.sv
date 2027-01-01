@@ -15,16 +15,23 @@
 
 module fpga_top_debug (
    input                 clk8_p, // 1MHz clock
-   input                 clk8_n,
-   input                 clk7_p, // ddr 80MHz
-   input                 clk7_n,
-   input                 clk6_p, // system 200MHz / UVHS UART 50MHz
-   input                 clk6_n,
-   input                 clk5_p, // debug / UART 50MHz (Vivado)
-   input                 clk5_n,
+   input                 clk6_p, // system 200MHz (Vivado) / UART 50MHz (UVHS)
+   input                 clk5_p, // debug 50MHz (Vivado) / CPU clock (UVHS)
    input                 rstn_sw6,
    input                 rstn_sw5,
-   input                 rstn_sw4,
+   input                 rstn_sw4
+`ifdef UVHS_VP1902
+`ifdef DIFFTEST_HOST_GBUS
+   ,
+   input                 clk7_p  // 100MHz VP1902 GBus host clock
+`endif
+`else // VU19P & Vivado
+   ,
+   input                 clk8_n,
+   input                 clk7_p, // DDR 80MHz
+   input                 clk7_n,
+   input                 clk6_n,
+   input                 clk5_n,
    output                led0,
    output                led2,
    output                led3,
@@ -85,7 +92,19 @@ module fpga_top_debug (
    inout                 SD_DATA2,
    inout                 SD_DATA3,
    input                 SD_DECT
+`endif // UVHS_VP1902
 );
+`ifdef UVHS_VP1902
+`ifndef DIFFTEST_HOST_GBUS
+wire clk7_p = 1'b0;
+`endif
+wire clk7_n = 1'b0;
+wire led3;
+`ifdef XS_UART
+wire uart0_sout;
+wire uart0_sin = 1'b1;
+`endif
+`endif
 
 wire cpu_clk_src_i;
 wire ref_clk_i;
@@ -237,6 +256,7 @@ vio_0 u_vio (
 );
 `endif
 
+`ifndef UVHS_VP1902 // VU19P & Vivado
 // Unused board-level indicators and legacy SD / secondary UART pins
 assign led0 = 1'b0;
 assign led2 = 1'b0;
@@ -250,11 +270,18 @@ assign SD_DATA0 = 1'bz;
 assign SD_DATA1 = 1'bz;
 assign SD_DATA2 = 1'bz;
 assign SD_DATA3 = 1'bz;
+`endif // !UVHS_VP1902
 
 // JTAG
+`ifndef UVHS // Vivado
 wire io_systemjtag_jtag_TDO_data;
 wire io_systemjtag_jtag_TDO_driven;
 assign JTAG_TDO = io_systemjtag_jtag_TDO_driven ? io_systemjtag_jtag_TDO_data : 1'bz;
+`else // UVHS
+`ifndef UVHS_VP1902 // VU19P
+assign JTAG_TDO = 1'bz;
+`endif
+`endif
 
 core_def core_def (
    .ddr_clk_p                    (clk7_p),
@@ -266,8 +293,9 @@ core_def core_def (
    .dev_clk_i                    (dev_clk_i),
    .sys_rstn                     (sys_rstn_to_core),
    .cpu_rstn                     (cpu_rstn_to_core),
-   .rstn_sw4                     (ddr_rstn_to_core),
+   .rstn_sw4                     (ddr_rstn_to_core)
 `ifdef XS_XDMA_EP
+   ,
    .pci_ep_rxn                   (pci_ep_rxn),
    .pci_ep_rxp                   (pci_ep_rxp),
    .pci_ep_txn                   (pci_ep_txn),
@@ -275,20 +303,21 @@ core_def core_def (
    .pcie_ep_gt_ref_clk_n         (pcie_ep_gt_ref_clk_n),
    .pcie_ep_gt_ref_clk_p         (pcie_ep_gt_ref_clk_p),
    .pcie_ep_lnk_up               (pcie_ep_lnk_up),
-   .pcie_ep_perstn               (pcie_ep_perstn),
+   .pcie_ep_perstn               (pcie_ep_perstn)
 `endif
 `ifdef XS_UART
+   ,
    .uart0_sout                   (uart0_sout),
-   .uart0_sin                    (uart0_sin),
+   .uart0_sin                    (uart0_sin)
 `endif
+`ifndef UVHS
+   ,
    .io_systemjtag_jtag_TCK       (JTAG_TCK),
    .io_systemjtag_jtag_TMS       (JTAG_TMS),
    .io_systemjtag_jtag_TDI       (JTAG_TDI),
    .io_systemjtag_jtag_TDO_data  (io_systemjtag_jtag_TDO_data),
    // JTAG resets with `sys_rstn_out` inside FpgaTop; keep physical JTAG_TRSTn pad constrained.
-   .io_systemjtag_jtag_TDO_driven(io_systemjtag_jtag_TDO_driven)
-`ifndef UVHS
-   ,
+   .io_systemjtag_jtag_TDO_driven(io_systemjtag_jtag_TDO_driven),
    .DDR_CK_T                     (DDR0_CK_T),
    .DDR_CK_C                     (DDR0_CK_C),
    .DDR_CKE                      (DDR0_CKE),

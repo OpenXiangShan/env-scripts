@@ -109,9 +109,15 @@ generate_uvhs_filelist() {
   local hostif=${DIFFTEST_HOSTIF:-XDMA}
   [[ $hostif == XDMA || $hostif == GBUS ]] ||
     rtl_flist_fail "DIFFTEST_HOSTIF must be XDMA or GBUS: $hostif"
+  local platform=${UVHS_PLATFORM:-VU19P}
+  [[ $platform == VU19P || $platform == VP1902 ]] ||
+    rtl_flist_fail "UVHS_PLATFORM must be VU19P or VP1902: $platform"
   local no_diff=${NO_DIFF:-0}
   [[ $no_diff == 0 || $no_diff == 1 ]] ||
     rtl_flist_fail "NO_DIFF must be 0 or 1: $no_diff"
+  if [[ $platform == VP1902 && $no_diff == 0 && $hostif == XDMA ]]; then
+    rtl_flist_fail "UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1"
+  fi
 
   core_dir=$(realpath -e -- "$core_dir")
   work_dir=$(realpath -e -- "$work_dir")
@@ -127,6 +133,9 @@ generate_uvhs_filelist() {
 
   {
     printf '+define+SYNTHESIS\n+define+XIANGSHAN_FPGA\n+define+UVHS\n'
+    if [[ $platform == VP1902 ]]; then
+      printf '+define+UVHS_VP1902\n'
+    fi
     if [[ $no_diff == 1 ]]; then
       printf '+define+NO_DIFF\n'
     else

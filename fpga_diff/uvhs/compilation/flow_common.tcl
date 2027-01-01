@@ -28,6 +28,7 @@ namespace eval uvhs {
         }
         switch -- [string toupper $platform] {
             VU19P { return vu19p }
+            VP1902 { return vp1902 }
             default { error "unsupported UVHS platform: $platform" }
         }
     }
@@ -53,6 +54,9 @@ namespace eval uvhs {
         set hostif [string toupper [env_or_default DIFFTEST_HOSTIF XDMA]]
         if {$hostif ni {XDMA GBUS}} {
             error "unsupported DIFFTEST_HOSTIF: $hostif"
+        }
+        if {$platform eq "VP1902" && !$no_diff && $hostif eq "XDMA"} {
+            error "UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1"
         }
         set use_gbus_host [expr {!$no_diff && $hostif eq "GBUS"}]
         return [dict create \

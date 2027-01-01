@@ -16,7 +16,7 @@ set no_diff [expr {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1" ? 1 : 
 proc print_help {} {
     puts "Usage:"
     puts "  vivado -mode batch -source uvhs/compilation/export_vivado_ip.tcl -tclargs \\"
-    puts "    --origin_dir <fpga_diff> --out_dir <uvhs_work_dir> \[--core_dir <dir>\] \[--hostif XDMA|GBUS\] \[--force\] \[--jobs N\]"
+    puts "    --origin_dir <fpga_diff> --out_dir <uvhs_work_dir> \[--core_dir <dir>\] \[--hostif XDMA|GBUS\] \[--platform VU19P|VP1902\] \[--no_diff 0|1\] \[--force\] \[--jobs N\]"
     exit 0
 }
 
@@ -27,6 +27,8 @@ for {set i 0} {$i < $::argc} {incr i} {
         "--out_dir"        { incr i; set out_dir [lindex $::argv $i] }
         "--core_dir"       { incr i; set core_dir [lindex $::argv $i] }
         "--hostif"         { incr i; set hostif [string toupper [lindex $::argv $i]] }
+        "--platform"       { incr i; set platform [string toupper [lindex $::argv $i]] }
+        "--no_diff"        { incr i; set no_diff [lindex $::argv $i] }
         "--force"          { set force 1 }
         "--jobs"           { incr i; set jobs [lindex $::argv $i] }
         "--help"           { print_help }
@@ -42,6 +44,13 @@ if {$hostif ni {XDMA GBUS}} {
 if {$no_diff ni {0 1}} {
     error "unsupported --no_diff value: $no_diff"
 }
+if {$platform ni {VU19P VP1902}} {
+    error "unsupported UVHS platform: $platform"
+}
+if {$platform eq "VP1902" && $no_diff == 0 && $hostif eq "XDMA"} {
+    error "UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1"
+}
+set axi_bridge_hostif [expr {$no_diff == 1 ? "XDMA" : $hostif}]
 uvhs::source_platform board.tcl $platform
 set fpga_part [uvhs::board::part]
 
@@ -56,7 +65,7 @@ set export_project [file join $export_project_dir vivado_ip_export.xpr]
 set ::vivado_version [version -short]
 set ::core_dir $core_dir
 set ::env(UVHS_FLOW) 1
-set ::env(DIFFTEST_HOSTIF) $hostif
+set ::env(DIFFTEST_HOSTIF) $axi_bridge_hostif
 set ::env(NO_DIFF) $no_diff
 
 if {$force && [file exists $export_project_dir]} {
@@ -299,6 +308,14 @@ proc export_xci_ip {name script out_file jobs force} {
 }
 
 proc export_bd_ip {name script out_file jobs force} {
+    global out_dir
+
+    set stub [file join $out_dir rtl stubs ${name}.v]
+    if {[file exists $out_file] && [file exists $stub] && !$force} {
+        puts "INFO: reuse existing $out_file and $stub"
+        return
+    }
+
     if {[llength [get_files -quiet ${name}.bd]] == 0} {
         source_ip_tcl $script
     }
@@ -332,6 +349,31 @@ proc export_bd_ip {name script out_file jobs force} {
     verify_checkpoint "BD $name" $out_file
 }
 
+proc export_rtl_ip {name rtl_file out_file force} {
+    global out_dir fpga_part
+
+    set stub [file join $out_dir rtl stubs ${name}.v]
+    if {[file exists $out_file] && [file exists $stub] && !$force} {
+        puts "INFO: reuse existing $out_file and $stub"
+        return
+    }
+    if {![file exists $rtl_file]} {
+        error "missing RTL source for $name: $rtl_file"
+    }
+
+    catch {close_design}
+    file mkdir [file dirname $out_file]
+    file mkdir [file dirname $stub]
+    read_verilog -sv $rtl_file
+    synth_design -top $name -part $fpga_part -mode out_of_context -no_iobuf
+    write_checkpoint -force $out_file
+    write_verilog -force -mode synth_stub $stub
+    close_design
+    catch {remove_files [get_files -quiet $rtl_file]}
+    puts "INFO: exported RTL OOC checkpoint $out_file and stub $stub"
+    verify_checkpoint "RTL $name" $out_file
+}
+
 set exports [uvhs::board::export_list $origin_dir $out_dir $no_diff $hostif]
 
 set failed_exports [list]
@@ -341,6 +383,8 @@ foreach item $exports {
     set rc [catch {
         if {$kind eq "xci"} {
             export_xci_ip $name $script $out_file $jobs $force
+        } elseif {$kind eq "rtl"} {
+            export_rtl_ip $name $script $out_file $force
         } else {
             export_bd_ip $name $script $out_file $jobs $force
         }
