@@ -100,6 +100,7 @@ puts "INFO: XDMA CDC total ASYNC_REG count=[llength $fpga_diff_xdma_cdc_cells]"
 # CDC signoff still recognizes the original master clock.
 foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
     SOC_GATED_CLK CPU_CLK_IN SOC_CLK_CTRL_UVin_bufgce_1
+    REF_CLK       CPU_CLK_IN bufg_ref_clk
     RTC_GATED_CLK TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
 } {
     set fpga_diff_gate_input [get_pins -hierarchical -quiet -filter \
@@ -118,6 +119,76 @@ foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
     create_generated_clock -add -name $fpga_diff_clock \
         -master_clock $fpga_diff_master_clock -source $fpga_diff_gate_input \
         -divide_by 1 $fpga_diff_gate_output
+}
+
+# Trace upstream from a clock-gating BUFGCE to its driving buffer or clock port
+# site so it can be colocated in the same CLOCK_REGION.
+proc fpga_diff_find_clock_source_region {gate_cell} {
+    set cur_pin [get_pins -quiet "${gate_cell}/I"]
+    for {set hop 0} {$hop < 6 && [llength $cur_pin] == 1} {incr hop} {
+        set net [get_nets -quiet -segments -of_objects $cur_pin]
+        if {![llength $net]} { break }
+        set ports [get_ports -quiet -of_objects $net -filter {DIRECTION == IN}]
+        if {[llength $ports] == 1} {
+            set port [lindex $ports 0]
+            if {[get_property PACKAGE_PIN $port] ne ""} {
+                set site [get_sites -quiet -of_objects $port]
+                if {[llength $site] == 1} {
+                    return [get_property CLOCK_REGION $site]
+                }
+            }
+            break
+        }
+        set drv_pins [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == OUT}]
+        if {[llength $drv_pins] != 1} { break }
+        set drv_cell [get_cells -quiet -of_objects [lindex $drv_pins 0]]
+        if {[llength $drv_cell] != 1} { break }
+        set cr [get_property CLOCK_REGION $drv_cell]
+        if {$cr ne ""} { return $cr }
+        set next_in [get_pins -quiet -of_objects $drv_cell -filter {DIRECTION == IN && IS_LEAF}]
+        if {[llength $next_in] > 1} {
+            set next_in [get_pins -quiet -of_objects $drv_cell -filter {REF_PIN_NAME == I}]
+        }
+        if {[llength $next_in] != 1} { break }
+        set cur_pin $next_in
+    }
+    return ""
+}
+
+# Colocate unconstrained BUFGCE clock gates with their source CLOCK_REGION,
+# and group parallel REF_CLK / SOC_GATED_CLK siblings into a CLOCK_DELAY_GROUP.
+set fpga_diff_cpu_siblings [dict create]
+foreach fpga_diff_gate_name {SOC_CLK_CTRL_UVin_bufgce_1 bufg_ref_clk RTC_CLK_CTRL_UVin_bufgce_1} {
+    foreach fpga_diff_gate_cell [get_cells -hierarchical -quiet \
+        -filter "REF_NAME =~ BUFG* && (NAME == ${fpga_diff_gate_name} || NAME =~ */${fpga_diff_gate_name})"] {
+        if {[get_property CLOCK_REGION $fpga_diff_gate_cell] eq "" &&
+            [get_property LOC $fpga_diff_gate_cell] eq "" &&
+            [get_property IS_LOC_FIXED $fpga_diff_gate_cell] != 1} {
+            set fpga_diff_src_cr [fpga_diff_find_clock_source_region $fpga_diff_gate_cell]
+            if {$fpga_diff_src_cr ne "" && [llength [get_clock_regions -quiet $fpga_diff_src_cr]] == 1} {
+                set_property CLOCK_REGION $fpga_diff_src_cr $fpga_diff_gate_cell
+                puts "INFO: colocated $fpga_diff_gate_cell in CLOCK_REGION $fpga_diff_src_cr"
+            }
+        }
+        if {$fpga_diff_gate_name in {SOC_CLK_CTRL_UVin_bufgce_1 bufg_ref_clk}} {
+            set fpga_diff_in_net [get_nets -quiet -segments -of_objects [get_pins -quiet "${fpga_diff_gate_cell}/I"]]
+            set fpga_diff_drv_pins [expr {[llength $fpga_diff_in_net] ? [get_pins -quiet -leaf -of_objects $fpga_diff_in_net -filter {DIRECTION == OUT}] : {}}]
+            set fpga_diff_out_net [get_nets -quiet -of_objects [get_pins -quiet "${fpga_diff_gate_cell}/O"]]
+            if {[llength $fpga_diff_drv_pins] == 1 && [llength $fpga_diff_out_net] == 1} {
+                dict lappend fpga_diff_cpu_siblings [lindex $fpga_diff_drv_pins 0] [lindex $fpga_diff_out_net 0]
+            }
+        }
+    }
+}
+set fpga_diff_cdg_idx 0
+dict for {fpga_diff_drv_key fpga_diff_out_nets} $fpga_diff_cpu_siblings {
+    set fpga_diff_out_nets [lsort -unique $fpga_diff_out_nets]
+    if {[llength $fpga_diff_out_nets] >= 2} {
+        set fpga_diff_grp "fpga_diff_cpu_clk_grp_${fpga_diff_cdg_idx}"
+        incr fpga_diff_cdg_idx
+        set_property CLOCK_DELAY_GROUP $fpga_diff_grp $fpga_diff_out_nets
+        puts "INFO: set CLOCK_DELAY_GROUP $fpga_diff_grp on $fpga_diff_out_nets"
+    }
 }
 
 set fpga_diff_hostif XDMA
