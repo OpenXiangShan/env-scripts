@@ -13,16 +13,29 @@ proc fpga_diff_top_port {name} {
     return $name
 }
 
+set fpga_diff_cfg [uvhs::effective_config]
+set fpga_diff_platform [dict get $fpga_diff_cfg platform]
+set fpga_diff_hostif [dict get $fpga_diff_cfg hostif]
+set fpga_diff_no_diff [dict get $fpga_diff_cfg no_diff]
+set fpga_diff_use_gbus_host [dict get $fpga_diff_cfg use_gbus_host]
+
 create_clock -name TMCLK -period 1000 [get_ports [fpga_diff_top_port clk8_p]]
-create_clock -name ddr_ref_clk -period 12.5 [get_ports [fpga_diff_top_port clk7_p]]
+if {$fpga_diff_platform eq "VP1902"} {
+    if {$fpga_diff_use_gbus_host} {
+        create_clock -name GBUS_HOST_CLK -period $uvhs::gbus_host_clk_period_ns [get_ports [fpga_diff_top_port clk7_p]]
+    }
+} else {
+    create_clock -name ddr_ref_clk -period 12.5 [get_ports [fpga_diff_top_port clk7_p]]
+}
 create_clock -name CPU_CLK_IN -period 40 [get_ports [fpga_diff_top_port clk5_p]]
 create_clock -name UART_CLK_IN -period 20 [get_ports [fpga_diff_top_port clk6_p]]
-create_clock -name jtag_vclk -period 83.333 [get_ports [fpga_diff_top_port JTAG_TCK]]
+if {$fpga_diff_platform ne "VP1902"} {
+    create_clock -name jtag_vclk -period 83.333 [get_ports [fpga_diff_top_port JTAG_TCK]]
+}
 # GBus and NO_DIFF builds do not define XS_XDMA_EP, so this port does not
 # exist. UVHS protects every port a constraint names and aborts elaboration
 # when it is missing, so the clock has to be omitted rather than queried.
-if {[uvhs::env_or_default NO_DIFF 0] != 1 &&
-    [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
+if {!$fpga_diff_no_diff && $fpga_diff_hostif eq "XDMA"} {
     create_clock -name pcie_ep_refclk -period 10 [get_ports [fpga_diff_top_port pcie_ep_gt_ref_clk_p]]
 }
 

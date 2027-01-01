@@ -5,7 +5,7 @@ set -euo pipefail
 : "${UVHS_RUNTIME_LIB_DIR:?UVHS_RUNTIME_LIB_DIR is not set}"
 
 find_library() {
-  ldconfig -p | awk -v soname="$1" '$1 == soname && !found { print $NF; found = 1 }'
+  PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | awk -v soname="$1" '$1 == soname && !found { print $NF; found = 1 }'
 }
 
 mkdir -p "$UVHS_RUNTIME_LIB_DIR"

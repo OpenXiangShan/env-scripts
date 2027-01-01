@@ -78,6 +78,7 @@ create_working_space -force hw.dat
 set_option syn.computeFeCheckSum true
 
 set uvhs_cfg [uvhs::effective_config]
+set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
@@ -85,10 +86,15 @@ uvhs::source_platform board.tcl
 
 set_parallel_option -max_threads 4 -max_processes 16 -label frontend
 set_parallel_option -max_threads 16 -label runtime
-if {$uvhs_use_gbus_host} {
-    # The GBus protected-IP worker makefiles use bash-only redirection.
+if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
+    # Protected-IP and VP1902 liberty-gen worker makefiles use bash-only redirection
+    # (`>& exec.log`) and invoke `patched_vivado` (bash syntax with `#!/bin/sh`).
     set ::env(SHELL) /bin/bash
-    set ::env(MAKE) /usr/bin/make
+    if {[info exists ::env(UVHS_COMPAT_BIN)] && [file executable [file join $::env(UVHS_COMPAT_BIN) make]]} {
+        set ::env(MAKE) [file join $::env(UVHS_COMPAT_BIN) make]
+    } else {
+        set ::env(MAKE) /usr/bin/make
+    }
     set ::env(BASH_ENV) ""
 }
 
@@ -133,7 +139,11 @@ if {$uvhs_no_diff} {
     # metadata.
     uvhs::import_blackbox generalBD ./rtl/soc/generalBD.dcp \
         -clock_enable_pairs {i_clk i_clk_en 1} -generalbd
-    uvhs::import_blackbox gbus_clk_wiz ./rtl/soc/gbus_clk_wiz.dcp
+    if {$uvhs_platform ne "VP1902"} {
+        uvhs::import_blackbox gbus_clk_wiz ./rtl/soc/gbus_clk_wiz.dcp
+    } else {
+        puts "INFO: VP1902 GBUS uses direct global clock clk7_p; skip gbus_clk_wiz import"
+    }
     uvhs::import_blackbox gbus_axilite_cdc ./rtl/soc/gbus_axilite_cdc.dcp
     puts "INFO: skip xdma_ep blackbox import for DiffTest host interface $uvhs_hostif"
 }

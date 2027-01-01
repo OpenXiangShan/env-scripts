@@ -5,6 +5,7 @@
 source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
 set_working_space hw.dat
 set uvhs_cfg [uvhs::effective_config]
+set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
@@ -33,7 +34,7 @@ if {[llength $uvhs_ddr_cell] != 1} {
     error "expected one UVHS DUT DDR instance, got [llength $uvhs_ddr_cell]"
 }
 set fpga_diff_flash_fpga [uvhs::board::partition [lindex $uvhs_ddr_cell 0]]
-if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f2}} {
+if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f1 f2 f3}} {
     error "partition.tcl did not record fpga_diff_flash_fpga"
 }
 set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
@@ -64,6 +65,8 @@ if {$uvhs_no_diff} {
     }]
     create_clock -name XDMA_AXI_ACLK -period $xdma_axi_clock_period \
         $xdma_axi_clock_pin
+} elseif {$uvhs_platform eq "VP1902"} {
+    puts "INFO: VP1902 GBUS uses primary GBUS_HOST_CLK on clk7_p from timing.tcl"
 } else {
     set gbus_clk_out [get_pins -quiet core_def/u_gbus_clk_wiz/clk_out1]
     if {[llength $gbus_clk_out] != 1} {
@@ -73,12 +76,16 @@ if {$uvhs_no_diff} {
     puts "INFO: created GBUS_HOST_CLK ($uvhs::gbus_host_clk_period_ns ns / $uvhs::gbus_host_clk_hz Hz) on $gbus_clk_out"
 }
 
-set ddr_ui_clock_pin [get_pins -quiet \
-    core_def/U_UVHS_UVW_AXI4_TO_DDR4/ddr4ip_ddr4_user_clk]
-if {[llength $ddr_ui_clock_pin] != 1} {
-    error "required DDR user-interface clock pin not found"
+if {$uvhs_platform ne "VP1902"} {
+    set ddr_ui_clock_pin [get_pins -quiet \
+        core_def/U_UVHS_UVW_AXI4_TO_DDR4/ddr4ip_ddr4_user_clk]
+    if {[llength $ddr_ui_clock_pin] != 1} {
+        error "required DDR user-interface clock pin not found"
+    }
+    create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
+} else {
+    puts "INFO: VP1902 axi2ddr_noc uses on-board NoC DDRMC; skip DDR_UI_CLK pin creation"
 }
-create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
 
 foreach {clock_name master_name cell_candidates} {
     SOC_GATED_CLK CPU_CLK_IN {
@@ -145,7 +152,7 @@ proc uvhs_run_clock_step {step_cmd allow_gbus_recovery has_gbus_host_payload_pin
 # option after infer_clock is too late because TCK-104/TCK-123 abort inference.
 set gbus_payload_pins {}
 set has_gbus_host_payload_pins 0
-if {$uvhs_use_gbus_host} {
+if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
     # Do not pass the complete pattern list as one braced argument.  UVHS
     # treats that as a single pattern containing spaces and returns no pins,
     # leaving the protected-IP LAST_VALUE payload annotations active.  Query
@@ -154,6 +161,8 @@ if {$uvhs_use_gbus_host} {
     # linking (the exact indexed pin does exist).  Enumerate all bits and use
     # literal braced names, so config_clock receives the actual payload pins.
     set gbus_payload_buses {
+        core_def/U_UVHS_FLASH_GBUS/sysbus_ghbd_i
+        core_def/U_UVHS_FLASH_GBUS/sysbus_ghbd_o
         core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_i
         core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_o
     }
@@ -163,7 +172,9 @@ if {$uvhs_use_gbus_host} {
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_i
         core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_o
     }
-    lappend gbus_payload_buses {*}$gbus_host_buses
+    if {$uvhs_use_gbus_host} {
+        lappend gbus_payload_buses {*}$gbus_host_buses
+    }
     foreach gbus_payload_bus $gbus_payload_buses {
         set is_host_bus [expr {$gbus_payload_bus in $gbus_host_buses}]
         for {set gbus_payload_bit 0} {$gbus_payload_bit < 256} {incr gbus_payload_bit} {

@@ -196,10 +196,15 @@ if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
     set fpga_diff_hostif [string toupper $::env(DIFFTEST_HOSTIF)]
 }
 
+set fpga_diff_no_diff 0
+if {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1"} {
+    set fpga_diff_no_diff 1
+}
+
 set fpga_diff_async_groups [list]
 set fpga_diff_async_clock_names {TMCLK CPU_CLK_IN jtag_vclk pcie_ep_refclk}
 set fpga_diff_has_gbus_clk [expr {[llength [get_clocks -quiet GBUS_HOST_CLK]] > 0}]
-if {$fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS"} {
+if {$fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS" || $fpga_diff_no_diff == 1} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
 }
 foreach fpga_diff_clock $fpga_diff_async_clock_names {

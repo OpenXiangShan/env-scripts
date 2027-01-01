@@ -98,7 +98,7 @@ proc uvhs_release_cpu_after_memory {} {
     query -reset
 }
 
-proc uvhs_find_gbus_endpoint {} {
+proc uvhs_find_gbus_endpoint {{flash_instance_override ""}} {
     set ip_info [query -ipinfo -tclobj]
     set flash_fpga [expr {[info exists ::env(UVHS_FLASH_FPGA)] ? [string tolower [string trim $::env(UVHS_FLASH_FPGA)]] : ""}]
     if {$flash_fpga eq "" && [info exists ::uvhs_runtime_flash_fpga] && $::uvhs_runtime_flash_fpga ne ""} {
@@ -115,7 +115,10 @@ proc uvhs_find_gbus_endpoint {} {
     if {$flash_fpga ne "" && ![regexp {^f[0-9]+$} $flash_fpga]} {
         error "UVHS_FLASH_FPGA must be of the form f<N>, got '$flash_fpga'"
     }
-    set flash_instance [expr {[info exists ::env(UVHS_FLASH_INSTANCE)] ? [string trim $::env(UVHS_FLASH_INSTANCE)] : ""}]
+    set flash_instance [string trim $flash_instance_override]
+    if {$flash_instance eq "" && [info exists ::env(UVHS_FLASH_INSTANCE)]} {
+        set flash_instance [string trim $::env(UVHS_FLASH_INSTANCE)]
+    }
     if {$flash_instance ne "" && ![regexp {^[0-9]+$} $flash_instance]} {
         error "UVHS_FLASH_INSTANCE must be a non-negative integer, got '$flash_instance'"
     }
@@ -142,12 +145,12 @@ proc uvhs_find_gbus_endpoint {} {
     return [lindex $endpoints 0]
 }
 
-proc uvhs_write_flash_gbus {input_file base capacity} {
+proc uvhs_write_flash_gbus {input_file base capacity {flash_instance_override ""}} {
     if {![file isfile $input_file]} {
         error "flash image not found: $input_file"
     }
 
-    lassign [uvhs_find_gbus_endpoint] board fpga instance
+    lassign [uvhs_find_gbus_endpoint $flash_instance_override] board fpga instance
     # The generated generalBus DCP has one internal AXI port and one channel.
     # The port shown by query -ipinfo is its system-bus slot, not this port ID.
     set port 0
@@ -362,10 +365,15 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks {db_path ""}} {
     if {$capture_clock eq ""} {
         return ""
     }
+    set fixed_gbus_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
+    set is_vp1902 [expr {[info exists ::env(UVHS_PLATFORM)] &&
+        [string toupper [string trim $::env(UVHS_PLATFORM)]] eq "VP1902"}]
+    if {$is_vp1902 && $capture_clock eq "clk7_p" && $fixed_gbus_hz > 0} {
+        return "gbus_host_clk"
+    }
     if {$capture_clock in $global_clocks} {
         return $capture_clock
     }
-    set fixed_gbus_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
     # Split hierarchical paths (including UVHS _UVin_ flattened segments) into
     # complete identifiers so substrings like cqetmclk never alias tmclk.
     set normalized [string map {"_UVin_" "/"} $capture_clock]
@@ -385,6 +393,12 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks {db_path ""}} {
             }
             clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk {
                 set parent clk6_p
+            }
+            clk7_p {
+                if {$is_vp1902 && $fixed_gbus_hz > 0} {
+                    return "gbus_host_clk"
+                }
+                set parent clk7_p
             }
             GBUS_HOST_CLK - u_gbus_clk_wiz - clk_out1_gbus_clk_wiz {
                 return "gbus_host_clk"
@@ -871,9 +885,11 @@ proc uvhs_execute_command {args} {
             uvhs_write_ddr_pairs {*}[lrange $args 1 3]
         }
         write_flash {
-            if {[llength $args] != 4} { error "write_flash expects 3 arguments" }
+            if {[llength $args] != 4 && [llength $args] != 5} {
+                error "write_flash expects 3 or 4 arguments"
+            }
             uvhs_hold_cpu_for_memory
-            uvhs_write_flash_gbus {*}[lrange $args 1 3]
+            uvhs_write_flash_gbus {*}[lrange $args 1 end]
             uvhs_release_cpu_after_memory
         }
         ila_arm {
@@ -963,6 +979,7 @@ proc uvhs_initialize_runtime {} {
     set platform [string toupper [expr {[info exists ::env(UVHS_PLATFORM)] && $::env(UVHS_PLATFORM) ne "" ? $::env(UVHS_PLATFORM) : "VU19P"}]]
     switch -- $platform {
         VU19P { set platform_slug vu19p }
+        VP1902 { set platform_slug vp1902 }
         default { error "unsupported UVHS platform: $platform" }
     }
     set runtime_to [expr {[info exists ::env(UVHS_RUNTIME_TO)] ? [string trim $::env(UVHS_RUNTIME_TO)] : ""}]
