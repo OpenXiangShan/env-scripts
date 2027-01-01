@@ -226,11 +226,15 @@ proc create_root_design { parentCell } {
    ] $S00_AXI
 
   if {$uvhs_flow} {
+    set uvhs_flash_no_diff 0
+    if {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1"} {
+      set uvhs_flash_no_diff 1
+    }
     set uvhs_flash_hostif "XDMA"
     if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
       set uvhs_flash_hostif [string toupper $::env(DIFFTEST_HOSTIF)]
     }
-    set uvhs_flash_data_width [expr {$uvhs_flash_hostif eq "GBUS" ? 256 : 64}]
+    set uvhs_flash_data_width [expr {!$uvhs_flash_no_diff && $uvhs_flash_hostif eq "GBUS" ? 256 : 64}]
     set UVHS_FLASH_AXI [ create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:aximm_rtl:1.0 UVHS_FLASH_AXI ]
     set_property -dict [ list \
      CONFIG.ADDR_WIDTH {32} \

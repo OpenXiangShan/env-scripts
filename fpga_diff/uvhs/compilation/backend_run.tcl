@@ -4,6 +4,9 @@
 
 source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
 set_working_space hw.dat
+set uvhs_no_diff [expr {[uvhs::env_or_default NO_DIFF 0] == 1}]
+set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
+set uvhs_use_gbus_host [expr {!$uvhs_no_diff && $uvhs_hostif eq "GBUS"}]
 
 set_parallel_option -max_threads 4 -max_processes 8 -label fpga
 
@@ -45,7 +48,9 @@ init_runtime_data
 trigger_probe -check
 sweep_design
 
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
+if {$uvhs_no_diff} {
+    puts "INFO: skip DiffTest host clock creation for NO_DIFF=1"
+} elseif {$uvhs_hostif eq "XDMA"} {
     set xdma_axi_clock_pin \
         [get_pins -quiet core_def/xdma_ep_i/TO_DIFFTEST_PCIE_CLK]
     if {[llength $xdma_axi_clock_pin] != 1} {
@@ -73,13 +78,28 @@ if {[llength $ddr_ui_clock_pin] != 1} {
 }
 create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
 
-foreach {clock_name master_name cell_name} {
-    SOC_GATED_CLK CPU_CLK_IN core_def/SOC_CLK_CTRL_UVin_bufgce_1
-    RTC_GATED_CLK TMCLK      core_def/RTC_CLK_CTRL_UVin_bufgce_1
+foreach {clock_name master_name cell_candidates} {
+    SOC_GATED_CLK CPU_CLK_IN {
+        core_def/U_CPU_TOP/u_difftest_ctrl/SOC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/SOC_CLK_CTRL_UVin_bufgce_1
+    }
+    RTC_GATED_CLK TMCLK {
+        core_def/U_CPU_TOP/u_difftest_ctrl/RTC_CLK_CTRL_UVin_bufgce_1
+        core_def/U_CPU_TOP/RTC_CLK_CTRL_UVin_bufgce_1
+    }
 } {
     set master_clock [get_clocks -quiet $master_name]
-    set input_pin [get_pins -quiet ${cell_name}/I]
-    set output_pin [get_pins -quiet ${cell_name}/O]
+    set input_pin {}
+    set output_pin {}
+    foreach cell_name $cell_candidates {
+        set cand_in [get_pins -quiet ${cell_name}/I]
+        set cand_out [get_pins -quiet ${cell_name}/O]
+        if {[llength $cand_in] || [llength $cand_out]} {
+            set input_pin $cand_in
+            set output_pin $cand_out
+            break
+        }
+    }
     if {![llength $input_pin] && ![llength $output_pin]} {
         puts "INFO: skip optimized-away generated clock $clock_name"
         continue
@@ -96,7 +116,7 @@ foreach {clock_name master_name cell_name} {
 # metadata.  Those ports are payload data, not clock inputs.  UVHS must be
 # told to ignore this vendor annotation *before* infer_clock; applying the
 # option after infer_clock is too late because TCK-104/TCK-123 abort inference.
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+if {$uvhs_use_gbus_host} {
     # Do not pass the complete pattern list as one braced argument.  UVHS
     # treats that as a single pattern containing spaces and returns no pins,
     # leaving the protected-IP LAST_VALUE payload annotations active.  Query
@@ -135,7 +155,7 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
         puts "WARNING: no linked GBus protected-IP sysbus payload pins before infer_clock"
     }
 }
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+if {$uvhs_use_gbus_host} {
     # UVHS P4 may terminate infer_clock on LAST_VALUE annotations emitted by
     # protected GENERALBD/GENERAL_BUS models even after their exact payload
     # pins have been registered with config_clock -ignore.  Preserve the
@@ -150,7 +170,7 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
 }
 report_clock -inferred
 fpga_diff_set_async_clock_groups
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+if {$uvhs_use_gbus_host} {
     if {[catch {transform_clock} gbus_transform_error]} {
         puts "WARNING: UVHS protected GBus IP transform_clock diagnostics retained; continuing to partition/PnR: $gbus_transform_error"
     }

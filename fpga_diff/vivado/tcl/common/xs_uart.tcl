@@ -167,8 +167,6 @@ foreach cpu_candidate $cpu_candidates {
     set cpu_hit "yes"
   }
 }
-# Legacy generated lists predate DMA capability metadata and expose DMA ports.
-set cpu_files_has_dma 1
 set rtl_include_files [list]
 set rtl_include_dirs [list]
 if {[string equal $cpu_hit "no"]} {
@@ -177,6 +175,19 @@ if {[string equal $cpu_hit "no"]} {
 } else {
   source $cpu_files_tcl
 }
+
+set cpu_fpga_top_file ""
+foreach f $cpu_files {
+  if {[file tail $f] eq "FpgaTop.sv"} {
+    set cpu_fpga_top_file $f
+    break
+  }
+}
+if {$cpu_fpga_top_file eq ""} {
+  puts "ERROR: Chisel-generated FpgaTop.sv not found in cpu_files (generate with DifftestModule.fpgaTop)"
+  return 1
+}
+puts "INFO: using Chisel-generated FpgaTop from cpu_files ($cpu_fpga_top_file)"
 
 foreach rtl_include_dir $rtl_include_dirs {
   fpga_append_unique include_dirs $rtl_include_dir
@@ -246,12 +257,6 @@ if {$no_diff} {
     fpga_append_unique defines "NO_DIFF"
     puts "INFO: standalone CPU RTL selected; DiffTest and XDMA are disabled"
 }
-if {$cpu_files_has_dma} {
-    fpga_append_unique defines "CONFIG_SIMTOP_HAS_DMA"
-    puts "INFO: SimTop DMA ports detected"
-} else {
-    puts "INFO: SimTop DMA ports not present; wrapper DMA is tied off"
-}
 if {!$no_diff} {
   set xdma_pcie_lanes 4
   if {[info exists ::env(XDMA_LINK_WIDTH)] && [string trim $::env(XDMA_LINK_WIDTH)] ne ""} {
@@ -290,13 +295,9 @@ lappend defines "CONFIG_RANK_WIDTH=$ddr_rank_width"
 lappend defines "DDR_AXI_ADDR_WIDTH=$::ddr_axi_addr_width"
 puts "INFO: DDR_RANK_WIDTH=$ddr_rank_width; DDR_AXI_ADDR_WIDTH=$::ddr_axi_addr_width; DDR4_MEMORY_PART=$::ddr_memory_part"
 
-if {[string equal $cpu "boom"]} {
-    fpga_append_unique defines "CPU_BOOM"
-    puts "INFO: CPU_BOOM define enabled"
-}
 source "$shared_tcl_dir/common/cpu_axi.tcl"
 lappend defines {*}$cpu_axi_defines
-puts "INFO: CPU_AXI_DATA_WIDTH=$cpu_axi_data_width CPU_AXI_ADDR_WIDTH=$cpu_axi_addr_width"
+puts "INFO: CPU_AXI_DATA_WIDTH=$cpu_axi_data_width"
 set_property -name "verilog_define" -value "$defines" -objects $obj
 source "$tcl_dir/common/global_includes.tcl"
 
@@ -340,7 +341,6 @@ if { [info exists vivado_version] } {
 source "$tcl_dir/common/jtag_ddr_subsys.tcl"
 
 # Create IP for Debug
-# source "$tcl_dir/ahblite_axi_bridge_0.tcl"
 source "$shared_tcl_dir/common/blk_mem_gen_0.tcl"
 source "$tcl_dir/common/vio_0.tcl"
 if {!$no_diff} {
@@ -349,14 +349,6 @@ if {!$no_diff} {
   puts "INFO: NO_DIFF=1; skipping xdma_ep IP"
 }
 source "$shared_tcl_dir/common/AXI_bridge.tcl"
-if {!$no_diff} {
-  source "$shared_tcl_dir/common/data_bridge.tcl"
-} else {
-  puts "INFO: NO_DIFF=1; skipping PCIe/DMA data_bridge IP"
-}
-# source "$tcl_dir/pcie4c_uscale_plus_0.tcl"
-# source "$tcl_dir/pcie_axi_axis_bd.tcl"
-# source "$tcl_dir/axi_interconnect_0.tcl"
 
 # Create 'synth_1' run (if not found)
 if {[string equal [get_runs -quiet synth_1] ""]} {

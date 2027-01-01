@@ -194,8 +194,17 @@ export VIVADO_HOME=$UV_XILINX_VIVADO XILINX_VIVADO=$UV_XILINX_VIVADO
   -tclargs "${vivado_args[@]}"
 
 hostif=${DIFFTEST_HOSTIF:-XDMA}
+no_diff=${NO_DIFF:-0}
 flash_axi_width=64
-if [[ $hostif == GBUS ]]; then
+if [[ $no_diff == 1 ]]; then
+  # NO_DIFF omits both XDMA and GBus DiffTest hosts; only the 64-bit
+  # generalBus is needed for the UVHS Flash/BootROM loader.
+  rm -f "$work_dir/rtl/stubs/xdma_ep.v" \
+        "$work_dir/rtl/stubs/generalBD.v" \
+        "$work_dir/rtl/stubs/gbus_clk_wiz.v" \
+        "$work_dir/rtl/stubs/gbus_axilite_cdc.v"
+  generate_generalbus 64
+elif [[ $hostif == GBUS ]]; then
   flash_axi_width=256
   generate_generalbus 256
   prepare_generalbd

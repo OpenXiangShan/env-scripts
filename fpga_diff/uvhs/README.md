@@ -95,9 +95,9 @@ checkpoints, and an external DDR checkpoint. The child
 `export_vivado_ip.tcl` must run inside Vivado because it uses project, IP, BD,
 and checkpoint commands. Owned GBus RTL lives in `uvhs/common` and is added to
 the UVHS file list only when `DIFFTEST_HOSTIF=GBUS`. AXI-Lite config BAR clock
-crossing uses `uvhs_axilite_cdc_bridge` (`uvhs_async_fifo`, a Gray-pointer
-dual-clock FIFO that uvsyn infers as block RAM). The UVHS frontend cannot
-instantiate Xilinx XPM.
+crossing uses the Vivado `axi_clock_converter` IP (`gbus_axilite_cdc.dcp`,
+exported alongside `gbus_clk_wiz.dcp` by `export_vivado_ip.tcl` and imported as
+a UVHS blackbox).
 
 `uvhs_backend` follows the vendor implementation sequence: clock inference and
 transformation, remap, partition, localization, system routing, FPGA PnR,
