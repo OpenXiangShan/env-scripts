@@ -156,6 +156,7 @@ puts "INFO: CDC total ASYNC_REG count=[dict size $fpga_diff_cdc_cells]"
 foreach {fpga_diff_clock fpga_diff_master fpga_diff_gate} {
     SOC_GATED_CLK CPU_CLK_IN SOC_CLK_CTRL_UVin_bufgce_1
     REF_CLK       CPU_CLK_IN bufg_ref_clk
+    LLC_GATED_CLK LLC_CLK_IN LLC_CLK_CTRL_UVin_bufgce_1
     RTC_GATED_CLK TMCLK      RTC_CLK_CTRL_UVin_bufgce_1
 } {
     set fpga_diff_gate_input {}
@@ -225,7 +226,7 @@ proc fpga_diff_find_clock_source_region {gate_cell} {
 # and group parallel REF_CLK / SOC_GATED_CLK siblings into a CLOCK_DELAY_GROUP.
 set fpga_diff_cpu_siblings [dict create]
 foreach fpga_diff_gate_cell [get_cells -hierarchical -quiet \
-    {SOC_CLK_CTRL_UVin_bufgce_1 bufg_ref_clk RTC_CLK_CTRL_UVin_bufgce_1} \
+    {SOC_CLK_CTRL_UVin_bufgce_1 bufg_ref_clk LLC_CLK_CTRL_UVin_bufgce_1 RTC_CLK_CTRL_UVin_bufgce_1} \
     -filter {REF_NAME =~ BUFG*}] {
     set fpga_diff_gate_name [file tail $fpga_diff_gate_cell]
     if {[get_property CLOCK_REGION $fpga_diff_gate_cell] eq "" &&
@@ -272,8 +273,12 @@ if {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1"} {
 
 set fpga_diff_async_groups [list]
 set fpga_diff_async_clock_names {TMCLK CPU_CLK_IN jtag_vclk pcie_ep_refclk}
+set fpga_diff_has_llc_clk [expr {[llength [get_clocks -quiet LLC_CLK_IN]] > 0}]
+if {$fpga_diff_has_llc_clk} {
+    lappend fpga_diff_async_clock_names LLC_CLK_IN
+}
 set fpga_diff_has_gbus_clk [expr {[llength [get_clocks -quiet GBUS_HOST_CLK]] > 0}]
-if {$fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS" || $fpga_diff_no_diff == 1} {
+if {$fpga_diff_has_llc_clk || $fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS" || $fpga_diff_no_diff == 1} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
 }
 foreach fpga_diff_clock $fpga_diff_async_clock_names {
@@ -358,4 +363,318 @@ if {[llength $fpga_diff_ddr_reset_regs]} {
     }
 } else {
     puts "INFO: no DDR reset-to-TDM CDC sources on this FPGA"
+}
+
+# DiffTest / async-SoC ASYNC_REG and bus-skew constraints.
+proc fpga_diff_pool_cells {pool patterns} {
+    return [dict values [fpga_diff_match_dict $pool $patterns]]
+}
+
+proc fpga_diff_mark_exact_sync {pool patterns count label} {
+    set regs [fpga_diff_pool_cells $pool $patterns]
+    if {[llength $regs] != $count} {
+        error "expected $count $label FFs on F2, got [llength $regs]"
+    }
+    set_property ASYNC_REG TRUE $regs
+}
+
+proc fpga_diff_data_startpoints {cells} {
+    set pins [get_pins -quiet -of_objects $cells -filter {REF_PIN_NAME == D}]
+    return [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $pins]
+}
+
+proc fpga_diff_cell_clocks {cells} {
+    return [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $cells -filter {IS_CLOCK}]]
+}
+
+proc fpga_diff_filter_cells_by_clocks {cells allowed_clks} {
+    set out {}
+    foreach cell $cells {
+        if {![get_property IS_SEQUENTIAL $cell] || $cell in $out} { continue }
+        foreach clk [fpga_diff_cell_clocks $cell] {
+            if {$clk in $allowed_clks} {
+                lappend out $cell
+                break
+            }
+        }
+    }
+    return $out
+}
+
+proc fpga_diff_min_clock_period {label cells} {
+    set clks [fpga_diff_cell_clocks $cells]
+    if {![llength $clks]} { error "no clock found on $label registers" }
+    set periods {}
+    foreach clk $clks { lappend periods [get_property PERIOD $clk] }
+    return [lindex [lsort -real $periods] 0]
+}
+
+proc fpga_diff_constrain_gray_bus_skew {label dst_cells expected_gray_width} {
+    set width [llength $dst_cells]
+    if {$expected_gray_width == 0} {
+        # Only the first required CHI txreq_flit widx may infer the queue depth.
+        if {$width < 3 || $width > 16} { error "invalid inferred CHI Gray width $width for $label" }
+        puts "INFO: inferred CHI Gray width=$width from $label"
+    } elseif {$width != $expected_gray_width} {
+        error "expected $expected_gray_width Gray sync registers for $label, got $width"
+    }
+    set src_cells {}
+    foreach cell [fpga_diff_data_startpoints $dst_cells] {
+        if {[get_property IS_SEQUENTIAL $cell] && $cell ni $src_cells} {
+            lappend src_cells $cell
+        }
+    }
+    if {[llength $src_cells] != $width} {
+        error "expected $width Gray launch registers for $label, got [llength $src_cells]"
+    }
+    set launch [fpga_diff_min_clock_period "$label launch" $src_cells]
+    set capture [fpga_diff_min_clock_period "$label capture" $dst_cells]
+    set bound [expr {min($launch, $capture)}]
+    set_bus_skew -from $src_cells -to $dst_cells $bound
+    puts "INFO: constrained $label Gray bus skew <= $bound ns (width=$width)"
+    return [list $src_cells $width $capture]
+}
+
+proc fpga_diff_constrain_async_clock_fifo {label pool root width} {
+    set wptr_dst [fpga_diff_pool_cells $pool "$root/wrPtrGraySync_0_reg*"]
+    lassign [fpga_diff_constrain_gray_bus_skew "$label wrPtrGray" $wptr_dst $width] wptr_src _ period
+    fpga_diff_constrain_gray_bus_skew "$label rdPtrGray" \
+        [fpga_diff_pool_cells $pool "$root/rdPtrGraySync_0_reg*"] $width
+
+    set mem [fpga_diff_pool_cells $pool [list "$root/mem_ext/*" "$root/memBanks_*_ext/*" "$root/mem_reg*"]]
+    set mem_src [fpga_diff_filter_cells_by_clocks $mem [fpga_diff_cell_clocks $wptr_src]]
+    if {![llength $mem_src]} {
+        error "no source-domain storage cells found for $label payload bus skew"
+    }
+    set pins [get_pins -quiet -of_objects $mem_src -filter {DIRECTION == OUT}]
+    set payload_dst [fpga_diff_filter_cells_by_clocks \
+        [all_fanout -flat -endpoints_only -only_cells -from $pins] [fpga_diff_cell_clocks $wptr_dst]]
+    if {![llength $payload_dst]} {
+        error "no destination-domain payload capture registers found for $label"
+    }
+    set_bus_skew -from [concat $wptr_src $mem_src] -to [concat $wptr_dst $payload_dst] $period
+    puts "INFO: constrained $label payload skew <= $period ns (mem=[llength $mem_src] dst=[llength $payload_dst])"
+}
+
+proc fpga_diff_constrain_rocket_async_queue {label pool src dst expected_gray_width {has_payload 1}} {
+    set widx_dst [fpga_diff_pool_cells $pool "$dst/*widx_widx_gray*output_chain*sync_2_reg*"]
+    set ridx_dst [fpga_diff_pool_cells $pool "$src/*ridx_ridx_gray*output_chain*sync_2_reg*"]
+    # Only skip a credit queue if both pointers are absent from the netlist.
+    if {!$has_payload && ![llength $widx_dst] && ![llength $ridx_dst]} {
+        return $expected_gray_width
+    }
+    lassign [fpga_diff_constrain_gray_bus_skew "$label widx_gray" $widx_dst $expected_gray_width] \
+        widx_src width period
+    fpga_diff_constrain_gray_bus_skew "$label ridx_gray" $ridx_dst $width
+    if {!$has_payload} { return $width }
+
+    set cdc_dst [fpga_diff_pool_cells $pool "$dst/*io_deq_bits_deq_bits_reg*cdc_reg*"]
+    if {![llength $cdc_dst]} {
+        error "missing AsyncQueue payload capture registers (cdc_reg) for $label"
+    }
+    set mem_src [fpga_diff_filter_cells_by_clocks \
+        [fpga_diff_data_startpoints $cdc_dst] [fpga_diff_cell_clocks $widx_src]]
+    if {![llength $mem_src]} {
+        error "no source-domain mem launch registers found driving $label cdc_reg"
+    }
+    set_bus_skew -from [concat $widx_src $mem_src] -to [concat $widx_dst $cdc_dst] $period
+    puts "INFO: constrained $label payload skew <= $period ns (mem=[llength $mem_src] cdc=[llength $cdc_dst])"
+    return $width
+}
+
+# Reuse the shallow core roots without descending through core_with_l2.
+set fpga_diff_cpu_tops {}
+if {[llength $fpga_diff_cores]} {
+    foreach core $fpga_diff_cores { lappend fpga_diff_cpu_tops "$core/U_CPU_TOP" }
+} else {
+    set fpga_diff_cpu_tops [get_cells -quiet {
+        core_def/U_CPU_TOP */core_def/U_CPU_TOP */*/core_def/U_CPU_TOP */*/*/core_def/U_CPU_TOP
+    }]
+}
+
+set _fpga_diff_async_container_pats {}
+set fpga_diff_core_probe_pats {}
+foreach ct $fpga_diff_cpu_tops {
+    foreach child {
+        u_difftest_ctrl inter_llc_rstn_sync difftest_cfg difftest_host
+        difftest_memCtrl difftest_commandCDC difftest_statusCDC
+    } {
+        lappend _fpga_diff_async_container_pats "$ct/$child" "$ct/${child}_UVin_*"
+    }
+    foreach child {difftest_memResetSync_* difftest_cfgResetActive* difftest_memInitEpoch* difftest_memH2CEpoch*} {
+        lappend _fpga_diff_async_container_pats "$ct/$child"
+    }
+    if {!$fpga_diff_has_llc_clk} { continue }
+    foreach cpu_pfx [list "$ct/cpu/" "${ct}/cpu_UVin_"] {
+        lappend fpga_diff_core_probe_pats "${cpu_pfx}core_with_l2*"
+        foreach child {
+            downstreamCHI_chi_async_* clint_time_source* time_sink* imsic_bus_tops*
+            nocMisc/timer* nocMisc/syscnt* nocMisc_UVin_timer* nocMisc_UVin_syscnt*
+            core_int_cdc_* core_imsic_cdc_* soc_hart_reset_cdc_* soc_beu_cdc_*
+            msi_async_bridge_* teemsi_async_bridge_* msiSrcResetOpt_msi_src_reset_sync_*
+            msi_src_reset_sync_* core_reset_sync_* resetGen*
+        } {
+            lappend _fpga_diff_async_container_pats "${cpu_pfx}${child}"
+        }
+    }
+}
+# Normalize hierarchy only in the keys; keep the linked Vivado cells as values.
+set cdc_pool {}
+if {[llength $_fpga_diff_async_container_pats]} {
+    dict for {nm cell} [fpga_diff_collect_seq_dict [get_cells -quiet $_fpga_diff_async_container_pats] *] {
+        dict set cdc_pool [string map {"_UVin_" "/"} $nm] $cell
+    }
+}
+set ctop "*core_def/U_CPU_TOP"
+set cpu_pfx "$ctop/cpu"
+set fpga_diff_async_soc_cdc_cells {}
+foreach {label patterns} {
+    difftest_mem_cdc {
+        difftest_commandCDC/ackSync_*_reg* difftest_commandCDC/reqSync_*_reg*
+        difftest_statusCDC/ackSync_*_reg*  difftest_statusCDC/reqSync_*_reg*
+        difftest_memCtrl/*hostResetSync*_reg* difftest_memCtrl/*enableSync*_reg*
+        difftest_memCtrl/*PtrGraySync_*_reg* difftest_host/*PtrGraySync_*_reg*
+        difftest_memResetSync_*_reg*
+    }
+    rocket_async_sync {cpu/*output_chain*sync_[012]_reg*}
+    clk_en_cdc {
+        u_difftest_ctrl/u_difftest_ref_rstn_sync/*_reg*
+        u_difftest_ctrl/difftest_sys_rstn_sync/*_reg*
+        u_difftest_ctrl/difftest_cpu_rstn_sync/*_reg*
+        u_difftest_ctrl/llc_gate_enable_sync/*sync*_reg*
+        u_difftest_ctrl/rtc_gate_enable_sync/*sync*_reg*
+        inter_llc_rstn_sync/*_reg*
+    }
+} {
+    set pats {}
+    foreach pat $patterns { lappend pats "$ctop/$pat" }
+    set matched [fpga_diff_match_dict $cdc_pool $pats]
+    set fpga_diff_async_soc_cdc_cells [dict merge $fpga_diff_async_soc_cdc_cells $matched]
+    puts "INFO: DiffTest/async-SoC CDC $label ASYNC_REG count=[dict size $matched]"
+}
+if {[dict size $fpga_diff_async_soc_cdc_cells]} {
+    set_property ASYNC_REG TRUE [dict values $fpga_diff_async_soc_cdc_cells]
+}
+puts "INFO: DiffTest/async-SoC CDC total ASYNC_REG count=[dict size $fpga_diff_async_soc_cdc_cells]"
+
+# set_bus_skew remains enforced alongside asynchronous clock groups.
+if {$fpga_diff_has_llc_clk} {
+    set chi_pfx "$cpu_pfx/downstreamCHI_chi_async"
+    set timer_pfx "$cpu_pfx/nocMisc"
+    set fpga_diff_owns_core_tile [expr {
+        ([llength $fpga_diff_core_probe_pats] && [llength [get_cells -quiet $fpga_diff_core_probe_pats]]) ||
+        [llength [dict keys $cdc_pool "${chi_pfx}_source_*/*"]] > 0
+    }]
+    foreach {owner patterns} [list \
+        cfg [list "$ctop/difftest_cfg/*" "$ctop/difftest_commandCDC/*"] \
+        h2c "$ctop/difftest_memCtrl/h2c/*" \
+        c2h "$ctop/difftest_host/diff2axis/fifo/*" \
+        timer [list "$timer_pfx/timer_time_source/*" "$timer_pfx/timer_time_sink/*" \
+                    "$timer_pfx/timer/*" "$timer_pfx/syscnt/*"]] {
+        set owns($owner) [expr {[dict size [fpga_diff_match_dict $cdc_pool $patterns]] > 0}]
+    }
+    puts "INFO: async-SoC CDC ownership: core=$fpga_diff_owns_core_tile cfg=$owns(cfg) h2c=$owns(h2c) c2h=$owns(c2h) timer=$owns(timer)"
+    if {$fpga_diff_owns_core_tile} {
+        foreach req {cfg h2c c2h} {
+            if {!$owns($req)} { error "missing expected async-SoC $req CDC cells on core FPGA" }
+        }
+    }
+
+    if {$owns(cfg)} {
+        # StableUIntCDC bundled data and its request toggle.
+        foreach {inst dst_clk} {difftest_commandCDC LLC_CLK_IN difftest_statusCDC CPU_CLK_IN} {
+            foreach reg {sourceValue request destValue reqSync_0} {
+                set endpoint($reg) [fpga_diff_pool_cells $cdc_pool "$ctop/$inst/${reg}_reg*"]
+                if {![llength $endpoint($reg)]} { error "missing StableUIntCDC $reg for $inst" }
+            }
+            set period [get_property PERIOD [get_clocks $dst_clk]]
+            set_bus_skew -from [concat $endpoint(sourceValue) $endpoint(request)] \
+                -to [concat $endpoint(destValue) $endpoint(reqSync_0)] $period
+            puts "INFO: constrained $inst bus skew <= $period ns"
+        }
+    }
+    foreach {owner fifo width} {h2c difftest_memCtrl/h2c/fifo 6 c2h difftest_host/diff2axis/fifo 5} {
+        if {$owns($owner)} { fpga_diff_constrain_async_clock_fifo $fifo $cdc_pool "$ctop/$fifo" $width }
+    }
+
+    set msi_reset_pats [list "$cpu_pfx/msiSrcResetOpt_msi_src_reset_sync_*/*" "$cpu_pfx/msi_src_reset_sync_*/*"]
+    set core_reset_pat "$cpu_pfx/core_reset_sync_*/*"
+    if {$fpga_diff_owns_core_tile} {
+        foreach side {src dst} {
+            set reg "${side}_cred_gray_sync_0"
+            fpga_diff_constrain_gray_bus_skew "rtc_gate_enable_sync $reg" \
+                [fpga_diff_pool_cells $cdc_pool "$ctop/u_difftest_ctrl/rtc_gate_enable_sync/${reg}_reg*"] 4
+        }
+
+        set tiles(source) {}
+        set tiles(sink) {}
+        foreach nm [dict keys $cdc_pool "${chi_pfx}_*/*"] {
+            if {[regexp {/downstreamCHI_chi_async_(source|sink)_([0-9]+)/} $nm -> side idx] &&
+                $idx ni $tiles($side)} {
+                lappend tiles($side) $idx
+            }
+        }
+        foreach side {source sink} { set tiles($side) [lsort -integer $tiles($side)] }
+        if {![llength $tiles(source)] || $tiles(source) ne $tiles(sink)} {
+            error "mismatched or missing CHI async bridge tiles on F2 (sources={$tiles(source)} sinks={$tiles(sink)})"
+        }
+        # Infer once from the first tile's required txreq_flit; credits flow in reverse.
+        set chi_width 0
+        foreach idx $tiles(source) {
+            set tx "${chi_pfx}_source_$idx"
+            set rx "${chi_pfx}_sink_$idx"
+            foreach {channels src dst} [list {txreq txrsp txdat} $tx $rx {rxrsp rxdat rxsnp} $rx $tx] {
+                foreach channel $channels {
+                    set chi_width [fpga_diff_constrain_rocket_async_queue "chi_async_$idx/${channel}_flit" \
+                        $cdc_pool "$src/*asyncQSource_${channel}_flit" "$dst/*asyncQSink_${channel}_flit" $chi_width]
+                    fpga_diff_constrain_rocket_async_queue "chi_async_$idx/${channel}_lcrdv" $cdc_pool \
+                        "$dst/*asyncQBitSource_${channel}_lcrdv" "$src/*asyncQBitSink_${channel}_lcrdv" $chi_width 0
+                }
+            }
+        }
+
+        # MSI and TEE-MSI are independently optional. Either requires reset syncs.
+        set tile_count [llength $tiles(source)]
+        set toggle_count [expr {6 * $tile_count}]
+        set has_msi 0
+        foreach bridge {msi_async_bridge_* teemsi_async_bridge_*} {
+            if {![llength [dict keys $cdc_pool "$cpu_pfx/$bridge/*"]]} { continue }
+            set has_msi 1
+            set pats {}
+            foreach tag {req0Sync0 req0Sync1 req1Sync0 req1Sync1 ackSync0 ackSync1} {
+                lappend pats "$cpu_pfx/$bridge/${tag}_reg*"
+            }
+            fpga_diff_mark_exact_sync $cdc_pool $pats $toggle_count "$bridge toggle-sync"
+            puts "INFO: marked $toggle_count $bridge toggle-sync FFs ASYNC_REG on F2"
+        }
+        set reset_count [expr {3 * $tile_count}]
+        if {$has_msi} {
+            fpga_diff_mark_exact_sync $cdc_pool $msi_reset_pats $reset_count "MSI source reset sync"
+        }
+        set regs [fpga_diff_pool_cells $cdc_pool [list $core_reset_pat "$cpu_pfx/resetGen*/*"]]
+        if {($has_msi || [llength [dict keys $cdc_pool $core_reset_pat]]) &&
+            [llength $regs] < $reset_count} {
+            error "expected >= $reset_count core ResetGen FFs on F2, got [llength $regs]"
+        }
+        if {[llength $regs]} { set_property ASYNC_REG TRUE $regs }
+        puts "INFO: F2 CHI tiles=$tiles(source) Gray width=$chi_width MSI=$has_msi core reset FFs=[llength $regs]"
+        fpga_diff_constrain_rocket_async_queue cpu/clint_time $cdc_pool \
+            "$cpu_pfx/clint_time_source" "$cpu_pfx/time_sink" 4
+    } else {
+        set leaked [fpga_diff_pool_cells $cdc_pool [list \
+            "$cpu_pfx/msi_async_bridge_*/*" "$cpu_pfx/teemsi_async_bridge_*/*" \
+            {*}$msi_reset_pats $core_reset_pat "$ctop/difftest_cfgResetActive*" \
+            "$ctop/difftest_memInitEpoch*" "$ctop/difftest_memH2CEpoch*"]]
+        if {[llength $leaked]} {
+            error "unexpected [llength $leaked] F2-only MSI/reset/host-glue sequential cells leaked onto non-core FPGA"
+        }
+        set imsic_ack_sync [fpga_diff_pool_cells $cdc_pool "$cpu_pfx/imsic_bus_tops*/*output_chain*sync_\[012\]_reg*"]
+        if {[llength $imsic_ack_sync]} {
+            puts "INFO: marked [llength $imsic_ack_sync] V2 IMSIC return-ACK sync FFs ASYNC_REG on non-core FPGA"
+        }
+    }
+    if {$owns(timer)} {
+        fpga_diff_constrain_rocket_async_queue nocMisc/timer_time $cdc_pool \
+            "$timer_pfx/timer_time_source" "$timer_pfx/timer_time_sink" 4
+    }
 }
