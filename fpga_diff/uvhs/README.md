@@ -130,11 +130,12 @@ committed runtime database and `UVHS_BACKEND_SUCCESS` in `backend_run.log`.
    design with uvsyn.
 2. Registers the DDR instance used by runtime `writemem`.
 
-`uvhs_preflight` is an early prerequisite check, not a synthesis or hardware
-test. Its loops check the three required environment variables, host commands,
-the selected CPU and release directory, UVHS/Vivado executables, repository
-helper scripts, board-template files, and the external DDR directory. This
-keeps a missing input from being discovered after a multi-hour run has started.
+`make uvhs_preflight` checks UVHS tools, license entries, platform settings
+and VP1902 global clocks. `UVHS_PREFLIGHT_MODE=compile` (default) also checks
+Vivado, Tcl, CPU and board inputs. `UVHS_PREFLIGHT_MIN_FREE_GB` defaults to
+20 GiB for compile and 5 GiB for `UVHS_PREFLIGHT_MODE=runtime` (0 disables
+the check). Set `UVHS_PREFLIGHT_CHECK_RUNTIME=1` for a read-only slot query
+locally or on `FPGA_RUNTIME`.
 
 IP preparation is split into `compilation/prepare_ip.sh` (the outer
 orchestrator for the `.uvhs_ip_config` stamp, repository Vivado IP, and shared
@@ -149,6 +150,10 @@ AXI-Lite config BAR clock crossing uses Vivado `axi_clock_converter`
 `export_vivado_ip.tcl` and imported as a UVHS blackbox); on VP1902,
 `gbus_axilite_cdc` uses a 2-clock SmartConnect BD and `gbus_host_clk` is driven
 directly from `clk7_p` without `gbus_clk_wiz`.
+
+The `source_sha256` in `.uvhs_ip_config` covers the preparation scripts,
+board definition and IP sources selected by `board.tcl`. Cache reuse also
+requires intact `.dcp` ZIP archives and nonempty stubs.
 
 `uvhs_backend` follows the vendor implementation sequence: clock inference and
 transformation, remap, partition, localization, system routing, FPGA PnR,

@@ -157,6 +157,33 @@ stage_generalbd() {
   echo "INFO: prepared ${label} GeneralBD DCP"
 }
 
+validate_ip_files() {
+  python3 - "$@" <<'PY'
+import sys, zipfile, zlib
+from pathlib import Path
+
+for path in map(Path, sys.argv[1:]):
+    try:
+        if not path.is_file():
+            raise ValueError("missing file")
+        if not path.stat().st_size:
+            raise ValueError("empty file")
+        if path.suffix != ".dcp":
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"PK\x03\x04":
+                raise ValueError("invalid DCP ZIP header")
+            with zipfile.ZipFile(stream) as archive:
+                if not archive.namelist():
+                    raise ValueError("empty DCP archive")
+                bad = archive.testzip()
+                if bad is not None:
+                    raise ValueError(f"corrupt DCP member: {bad}")
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as error:
+        sys.exit(f"{path}: {error}")
+PY
+}
+
 generate_generalbus() {
   local data_width=$1
   local gbus_source=""
@@ -171,7 +198,8 @@ generate_generalbus() {
   require_file "$gbus_source/$gbus_json_name"
   if [[ $force == 1 || ! -s $gbus_release/uvw_general_bus.dcp ||
         ! -s $gbus_release/uvw_general_bus_Stub.v ]] ||
-      ! generalbus_stub_has_width "$data_width" "$gbus_release/uvw_general_bus_Stub.v"; then
+      ! generalbus_stub_has_width "$data_width" "$gbus_release/uvw_general_bus_Stub.v" ||
+      ! validate_ip_files "$gbus_release/uvw_general_bus.dcp"; then
     rm -rf "$gbus_gen"
     mkdir -p "$gbus_gen"
     cp -a "$gbus_source" "$gbus_gen/ip-src"
@@ -196,41 +224,73 @@ require_file "$platform_script"
 # shellcheck source=/dev/null
 source "$platform_script"
 
+platform_rel=uvhs/platforms/$platform_slug
+sources=(uvhs/compilation/{prepare_ip.sh,export_vivado_ip.tcl} "$platform_rel"/{board.tcl,prepare_ip.sh})
+rtl=$work_dir/rtl
+artifacts=("$rtl/soc"/uvw_axi4_to_ddr4{.dcp,_Stub.v}
+           "$rtl/soc/uvw_general_bus"/uvw_general_bus{.dcp,_Stub.v} "$rtl/stubs/uvw_general_bus.v")
+if [[ $use_gbus_host == 1 ]]; then
+  artifacts+=("$rtl/soc/generalBD.dcp" "$rtl/stubs/generalBD.v")
+  if [[ $platform == VP1902 ]]; then
+    sources+=("$platform_rel"/ip/{synth_gbd.tcl,dual_port_ram.v})
+  fi
+fi
+
+# Use the same export list as Vivado. Keep Tcl errors fatal before checking the stamp.
+exports=$(tclsh /dev/stdin "$platform_dir/board.tcl" "$origin_dir" "$work_dir" "$no_diff" "$hostif" <<'TCL'
+lassign $argv board origin_dir work_dir no_diff hostif
+source $board
+foreach item [uvhs::board::export_list $origin_dir $work_dir $no_diff $hostif] {
+    lassign $item kind name script dcp
+    puts "EXPORT\t$name\t$script\t$dcp"
+}
+TCL
+)
+origin_prefix=${origin_dir%/}/
+while IFS=$'\t' read -r tag name script dcp; do
+  [[ $tag == EXPORT ]] || continue
+  sources+=("${script#"$origin_prefix"}")
+  artifacts+=("$dcp" "$rtl/stubs/$name.v")
+done <<< "$exports"
+source_sha256=$(cd "$origin_dir" && sha256sum -- "${sources[@]}" | sha256sum)
+
+fail_cache() {
+  echo "ERROR: $1; rerun with UVHS_EXPORT_IP_FORCE=1" >&2
+  exit 1
+}
+
 config_stamp_file=$work_dir/.uvhs_ip_config
-expected_stamp=$(printf 'platform=%s\nhostif=%s\nno_diff=%s\nxdma_config=%s\nflash_axi_width=%s\nddr_width=%s\nddr_ecc=%s\n' \
-  "$platform" "$hostif" "$no_diff" "$xdma_config" "$flash_axi_width" "$ddr_width" "$ddr_ecc")
+expected_stamp=$(printf 'platform=%s\nhostif=%s\nno_diff=%s\nxdma_config=%s\nflash_axi_width=%s\nddr_width=%s\nddr_ecc=%s\nsource_sha256=%s\n' \
+  "$platform" "$hostif" "$no_diff" "$xdma_config" "$flash_axi_width" "$ddr_width" "$ddr_ecc" "${source_sha256%% *}")
 if [[ $check_only == 1 && $force == 1 ]]; then
   exit 0
 elif [[ $force == 1 ]]; then
-  rm -f "$config_stamp_file" \
-    "$work_dir/rtl/stubs"/*.v \
-    "$work_dir/rtl/soc/blk_mem_gen_0.dcp" \
-    "$work_dir/rtl/soc/AXI_bridge.dcp" \
-    "$work_dir/rtl/soc/gbus_clk_wiz.dcp" \
-    "$work_dir/rtl/soc/gbus_axilite_cdc.dcp" \
-    "$work_dir/rtl/soc/generalBD.dcp" \
-    "$work_dir/rtl/soc/uvw_axi4_to_ddr4.dcp" \
-    "$work_dir/rtl/soc/uvw_axi4_to_ddr4_Stub.v" \
-    "$work_dir/rtl/device/pcie/xdma_ep.dcp"
-  rm -rf "$work_dir/rtl/soc/uvw_general_bus"
+  for name in blk_mem_gen_0 AXI_bridge gbus_clk_wiz gbus_axilite_cdc generalBD; do
+    rm -f "$rtl/soc/$name.dcp" "$rtl/stubs/$name.v"
+  done
+  rm -f "$config_stamp_file" "$rtl/stubs"/{xdma_ep,uvw_general_bus}.v \
+    "$rtl/device/pcie/xdma_ep.dcp" "$rtl/soc"/uvw_axi4_to_ddr4{.dcp,_Stub.v}
+  rm -rf "$rtl/soc/uvw_general_bus" "$work_dir/vivado_ip_export" \
+    "$work_dir/ip-gen"/{generalbus_*,generalbd,generalbd_vp1902,ddr_vp1902_*}
 elif [[ -f $config_stamp_file ]]; then
-  actual_stamp=$(cat "$config_stamp_file")
-  if [[ $actual_stamp != "$expected_stamp" ]]; then
-    echo "ERROR: existing IP config stamp ($config_stamp_file) does not match requested configuration; rerun with UVHS_EXPORT_IP_FORCE=1" >&2
-    exit 1
+  if [[ $(cat "$config_stamp_file") != "$expected_stamp" ]]; then
+    fail_cache "$config_stamp_file does not match the requested IP configuration or source_sha256"
+  elif ! reason=$(validate_ip_files "${artifacts[@]}" 2>&1); then
+    fail_cache "$reason"
   fi
 else
   shopt -s nullglob
-  existing_dcps=("$work_dir/rtl/soc"/*.dcp "$work_dir/rtl/device/pcie"/*.dcp)
+  existing_dcps=("$rtl/soc"/*.dcp "$rtl/device/pcie"/*.dcp "$rtl/soc/uvw_general_bus"/*.dcp)
   shopt -u nullglob
-  if ((${#existing_dcps[@]} > 0)); then
-    echo "ERROR: existing IP DCPs found without matching $config_stamp_file; rerun with UVHS_EXPORT_IP_FORCE=1" >&2
-    exit 1
+  if (( ${#existing_dcps[@]} )); then
+    fail_cache "${existing_dcps[0]} found without matching $config_stamp_file"
   fi
 fi
 if [[ $check_only == 1 ]]; then
   exit 0
 fi
+# Invalidate the stamp before modifying outputs so failed exports never leave a valid stamp.
+rm -f "$config_stamp_file"
 
 # Export the Vivado IP owned by this repository.
 vivado=$UV_XILINX_VIVADO/bin/vivado
@@ -268,6 +328,7 @@ require_stub_port "$work_dir/rtl/stubs/AXI_bridge.v" \
 
 prepare_ddr "$ddr_width"
 
+validate_ip_files "${artifacts[@]}"
 stamp_tmp="${config_stamp_file}.tmp.$$"
 printf '%s\n' "$expected_stamp" >"$stamp_tmp"
 mv -f "$stamp_tmp" "$config_stamp_file"

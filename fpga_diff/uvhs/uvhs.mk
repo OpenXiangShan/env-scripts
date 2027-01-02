@@ -10,20 +10,21 @@ endif
 ifeq ($(UVHS_PLATFORM),VP1902)
 UVHS_PLATFORM_SLUG := vp1902
 UVHS_KEEP_FPGAS ?= b0.f3
-UVHS_SHELL_BIN := uvhs2_shell
+UVHS_SHELL_BIN ?= uvhs2_shell
 UVHS_RT_SHELL_ARGS := -t runtime -device V1 -work
 UVHS_RUNTIME_TO ?= $(strip $(UVHS_KEEP_FPGAS))
 UVHS_BIND_UART_DEFAULT := 0
 else
 UVHS_PLATFORM_SLUG := vu19p
 UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
-UVHS_SHELL_BIN := uv_shell
+UVHS_SHELL_BIN ?= uv_shell
 UVHS_RT_SHELL_ARGS := -rt_shell -workdir
 UVHS_RUNTIME_TO ?=
 UVHS_BIND_UART_DEFAULT := 1
 endif
 UVHS_PLATFORM_DIR := $(UVHS_ROOT_DIR)/uvhs/platforms/$(UVHS_PLATFORM_SLUG)
 UVHS_VP1902_GLOBAL_CLOCKS ?= 14 15 16 17
+UVHS_COMMA := ,
 
 ifeq ($(filter file undefined,$(origin BIND_UART)),)
 UVHS_EFFECTIVE_BIND_UART := $(BIND_UART)
@@ -33,6 +34,9 @@ endif
 
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
+UVHS_PREFLIGHT_MODE ?= compile
+UVHS_PREFLIGHT_MIN_FREE_GB ?=
+UVHS_PREFLIGHT_CHECK_RUNTIME ?= 0
 DDR_ECC ?= 1
 # KMH is the XiangShan target; keep the larger CPU profile enabled by default.
 # NO_DIFF ties io_host_ila_trigger low, so disable the default probe script.
@@ -117,12 +121,12 @@ UVHS_FLOW_ENV = \
 	UVHS_FLOW=1 \
 	CPU="$(CPU)" \
 	NO_DIFF="$(NO_DIFF)" \
-	UVHS_VP1902_GLOBAL_CLOCKS="$(UVHS_VP1902_GLOBAL_CLOCKS)" \
+	UVHS_VP1902_GLOBAL_CLOCKS="$(subst $(UVHS_COMMA), ,$(UVHS_VP1902_GLOBAL_CLOCKS))" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
 	XDMA_LINK_WIDTH="$(XDMA_LINK_WIDTH)" \
 	DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
 	DIFFTEST_HOST_DEFINE="$(DIFFTEST_HOST_DEFINE)" \
-	UVHS_KEEP_FPGAS="$(UVHS_KEEP_FPGAS)" \
+	UVHS_KEEP_FPGAS="$(subst $(UVHS_COMMA), ,$(UVHS_KEEP_FPGAS))" \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
 	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
 	UVHS_EXTRA_BLACKBOXES="$(UVHS_EXTRA_BLACKBOXES)" \
@@ -150,66 +154,15 @@ UVHS_FLOW_ENV = \
 	uvhs_runtime_status uvhs_runtime_stop uvhs_bitstream \
 	uvhs_stage_bitstream uvhs_host_env
 
-# Validate host tools and external inputs before starting a multi-hour build.
 uvhs_preflight: check_project_name
-	@bash -c 'set -euo pipefail; \
-		for variable in UV_ROOT UV_XILINX_VIVADO UV_LICENSE; do \
-			[[ -n "$${!variable:-}" ]] || { echo "ERROR: $$variable is not set" >&2; exit 1; }; \
-		done; \
-		[[ -n "$(CPU)" ]] || { echo "ERROR: CPU is not set" >&2; exit 1; }; \
-		if [[ "$(UVHS_PLATFORM)" == "VP1902" && "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "XDMA" ]]; then \
-			echo "ERROR: UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1" >&2; exit 1; \
-		fi; \
-		for command in bash python3 gzip ldconfig; do \
-			PATH="$$PATH:/sbin:/usr/sbin" command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
-		done; \
-		for executable in \
-			"$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" "$$UV_ROOT/bin/uv_shell_exec" \
-			"$$UV_XILINX_VIVADO/bin/vivado" \
-			"$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
-			"$(UVHS_COMPILATION_DIR)/shell_compat.sh" \
-			"$(UVHS_COMPILATION_DIR)/patched_vivado_compat.sh" \
-			"$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
-			"$(UVHS_ROOT_DIR)/tools/update_core_flist.sh"; do \
-			[[ -x "$$executable" ]] || { echo "ERROR: executable not found: $$executable" >&2; exit 1; }; \
-		done; \
-		for file in \
-			"$(UVHS_COMPILATION_DIR)/anchor_manager.py" \
-			"$(UVHS_COMPILATION_DIR)/patch_pnr_knobs.py" \
-			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
-			"$(UVHS_PLATFORM_DIR)/board.tcl" \
-			"$(UVHS_PLATFORM_DIR)/assemble.tcl" \
-			"$(UVHS_PLATFORM_DIR)/partition.tcl" \
-			"$(UVHS_PLATFORM_DIR)/runtime.tcl" \
-			"$(UVHS_PLATFORM_DIR)/prepare_ip.sh"; do \
-			[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
-		done; \
-		[[ -d "$(CORE_DIR)" ]] || { echo "ERROR: directory not found: $(CORE_DIR)" >&2; exit 1; }; \
-		if [[ "$(UVHS_PLATFORM)" == "VP1902" ]]; then \
-			if [[ "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "GBUS" ]]; then \
-				for file in \
-					"$$UV_ROOT/platform/U2.2/Prototype/ips/gbd/generalBD/rtl/generalBD.v" \
-					"$$UV_ROOT/platform/V1/Prototype/ips/gbd/prepare_ip.py"; do \
-					[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
-				done; \
-			fi; \
-		else \
-			for file in \
-				"$(UVHS_PLATFORM_DIR)/assign_pin.tcl" \
-				"$(UVHS_TEMPLATE_DIR)/Makefile" \
-				"$(UVHS_TEMPLATE_DIR)/script/1B_4F_HGC_assemble.tcl"; do \
-				[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
-			done; \
-			for directory in "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
-				[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
-			done; \
-		fi; \
-		if [[ "$(UVHS_PNR_GEN_ONLY)" != 1 && -n "$(UVHS_PNR_INCR_DCP_PATH)" && ! -s "$(UVHS_PNR_INCR_DCP_PATH)" ]]; then \
-			echo "ERROR: missing or empty incremental DCP: $(UVHS_PNR_INCR_DCP_PATH)" >&2; exit 1; \
-		fi; \
-		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
-			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
-		fi'
+	@$(UVHS_FLOW_ENV) UVHS_SHELL_BIN="$(UVHS_SHELL_BIN)" CORE_DIR="$(CORE_DIR)" \
+		UVHS_TEMPLATE_DIR="$(UVHS_TEMPLATE_DIR)" UVHS_UVW_AXI4_TO_DDR4_SRC="$(UVHS_UVW_AXI4_TO_DDR4_SRC)" \
+		UVHS_STAGE_DIR="$(UVHS_STAGE_DIR)" FPGA_BIT_ARTIFACT_DIR="$(FPGA_BIT_ARTIFACT_DIR)" \
+		UVHS_WORK_DIR="$(UVHS_WORK_DIR)" FPGA_RUNTIME="$(FPGA_RUNTIME)" \
+		UVHS_PREFLIGHT_MODE="$(UVHS_PREFLIGHT_MODE)" \
+		UVHS_PREFLIGHT_MIN_FREE_GB="$(UVHS_PREFLIGHT_MIN_FREE_GB)" \
+		UVHS_PREFLIGHT_CHECK_RUNTIME="$(UVHS_PREFLIGHT_CHECK_RUNTIME)" \
+		"$(UVHS_COMPILATION_DIR)/preflight.sh"
 
 UVHS_PREPARE_IP_ARGS = \
 	"$(UVHS_ROOT_DIR)" "$(UVHS_WORK_DIR)" "$(CORE_DIR)" \
