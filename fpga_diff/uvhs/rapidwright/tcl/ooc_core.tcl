@@ -8,6 +8,10 @@ proc ooc_stage {lbl} {
 }
 
 set in_dcp ""
+set filelist ""
+set top ""
+set part ""
+set hold_uncertainty 0
 set out_dir ""
 set pblock_ranges {}
 set constraint_files {}
@@ -19,6 +23,10 @@ foreach {opt value} $argv {
     if {$value eq ""} { error "Missing value for $opt" }
     switch -- $opt {
         --in-dcp              { set in_dcp [file normalize $value] }
+        --filelist            { set filelist [file normalize $value] }
+        --top                 { set top $value }
+        --part                { set part $value }
+        --hold-uncertainty    { set hold_uncertainty $value }
         --out-dir             { set out_dir [file normalize $value] }
         --pblock              { lappend pblock_ranges $value }
         --constraints         { lappend constraint_files [file normalize $value] }
@@ -29,8 +37,15 @@ foreach {opt value} $argv {
     }
 }
 
-if {$in_dcp eq "" || $out_dir eq "" || [llength $pblock_ranges] == 0} {
-    error "ooc_core.tcl requires --in-dcp, --out-dir, and at least one --pblock"
+if {$out_dir eq "" || [llength $pblock_ranges] == 0} {
+    error "ooc_core.tcl requires --out-dir and at least one --pblock"
+}
+if {$in_dcp eq "" ? ($filelist eq "" || $top eq "" || $part eq "")
+                  : ($filelist ne "" || $top ne "" || $part ne "")} {
+    error "specify either --in-dcp or --filelist with --top and --part"
+}
+if {![string is double -strict $hold_uncertainty] || !($hold_uncertainty >= 0 && $hold_uncertainty < Inf)} {
+    error "--hold-uncertainty must be a non-negative finite number"
 }
 
 set_param general.maxThreads $threads
@@ -39,9 +54,41 @@ set_param tcl.collectionResultDisplayLimit 0
 file mkdir $out_dir
 cd $out_dir
 
-open_checkpoint $in_dcp
+if {$in_dcp ne ""} {
+    open_checkpoint $in_dcp
+    ooc_stage open_checkpoint
+} else {
+    set_part $part
+    set synth_args {}
+    set inc_dirs {}
+    set base [file dirname $filelist]
+    set fd [open $filelist r]
+    while {[gets $fd line] >= 0} {
+        set line [string trim $line]
+        if {$line eq "" || [string match #* $line] || [string match //* $line]} { continue }
+        if {[regexp {^\+define\+(.+)$} $line -> spec]} {
+            lappend synth_args -verilog_define $spec
+        } elseif {[regexp {^\+incdir\+(.+)$} $line -> dir]} {
+            lappend inc_dirs [file join $base $dir]
+        } else {
+            set src [file join $base $line]
+            if {![file isfile $src]} { error "OOC source not found: $src" }
+            switch -- [file extension $src] {
+                .sv        { read_verilog -sv $src }
+                .v         { read_verilog $src }
+                .svh - .vh { read_verilog -sv $src; set_property is_global_include true [get_files $src] }
+                default    { error "Unsupported OOC source: $src" }
+            }
+        }
+    }
+    close $fd
+    if {[llength $inc_dirs] > 0} {
+        lappend synth_args -include_dirs $inc_dirs
+    }
+    synth_design -mode out_of_context -no_iobuf -top $top -part $part {*}$synth_args
+    ooc_stage synth_design
+}
 set is_versal [string match -nocase "versal*" [get_property -quiet ARCHITECTURE [get_property -quiet PART [current_design]]]]
-ooc_stage open_checkpoint
 
 set bad_filter {REF_NAME =~ *IBUF* || REF_NAME =~ *OBUF* || IS_BLACKBOX}
 if {!$allow_internal_bufg} {
@@ -76,6 +123,10 @@ foreach cf $constraint_files {
     } else {
         source $cf
     }
+}
+
+if {$hold_uncertainty > 0 && [llength [get_clocks -quiet]] > 0} {
+    set_clock_uncertainty -hold $hold_uncertainty [get_clocks]
 }
 
 report_utilization -file pre_util.rpt

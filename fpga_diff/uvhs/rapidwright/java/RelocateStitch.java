@@ -328,7 +328,13 @@ public class RelocateStitch {
         return dst;
     }
 
-    private static void checkRelocFeasibility(String coreDcp, String coreEdf) {
+    private static String candidateLine(String target, int dRow, String pblock, Collection<String> crs,
+                                        int badSites, long badPips) {
+        return String.format("CANDIDATE target=%s drow=%d pblock=%s crs=%s bad_sites=%d bad_pips=%d",
+            target, dRow, pblock, String.join(",", crs), badSites, badPips);
+    }
+
+    private static void checkRelocFeasibility(String coreDcp, String coreEdf, List<String> report) {
         Design core = (coreEdf != null) ? Design.readCheckpoint(coreDcp, coreEdf) : Design.readCheckpoint(coreDcp);
         Device dev = core.getDevice();
         Map<Integer, SlrGeometry> slrs = inspectDeviceSlrs(dev);
@@ -341,16 +347,47 @@ public class RelocateStitch {
         System.out.printf("CORE_BOUNDS device=%s slrs=%s rows=%d..%d cr=%s sites=%d cells=%d%n",
             dev.getName(), cb.slrIds, cb.minRow, cb.maxRow, crRange,
             core.getSiteInsts().size(), core.getCells().size());
+        if (report != null) {
+            String srcPb = isVersal ? crRange : formatPblock(cb.minCrX, cb.minCrY, cb.maxCrX, cb.maxCrY);
+            String crs = String.join(",", cb.clockRegions.stream().map(ClockRegion::getName).sorted().toList());
+            String ids = String.join(",", cb.slrIds.stream().map(String::valueOf).toList());
+            report.add(String.format("CORE_BOUNDS device=%s slrs=%s rows=%d..%d pblock=%s crs=%s sites=%d cells=%d",
+                dev.getName(), ids, cb.minRow, cb.maxRow, srcPb, crs, core.getSiteInsts().size(), core.getCells().size()));
+            if (cb.slrIds.size() != 1) {
+                Set<String> sameCrs = new TreeSet<>(cb.clockRegions.stream().map(ClockRegion::getName).toList());
+                ClockRegion[][] fullGrid = dev.getClockRegions();
+                if (isVersal) {
+                    Map<Integer, int[]> perSlr = new HashMap<>();
+                    for (ClockRegion cr : cb.clockRegions) {
+                        if (emptyClockRegion(cr)) continue;
+                        int[] b = perSlr.computeIfAbsent(cr.getSLR().getId(),
+                            k -> new int[]{cr.getRow(), cr.getRow(), cr.getColumn(), cr.getColumn()});
+                        b[0] = Math.min(b[0], cr.getRow());
+                        b[1] = Math.max(b[1], cr.getRow());
+                        b[2] = Math.min(b[2], cr.getColumn());
+                        b[3] = Math.max(b[3], cr.getColumn());
+                    }
+                    for (int[] b : perSlr.values()) {
+                        for (ClockRegion cr : collectBand(fullGrid, b[0], b[1], b[2], b[3])) sameCrs.add(cr.getName());
+                    }
+                } else {
+                    for (ClockRegion cr : collectBand(fullGrid, cb.minCrY, cb.maxCrY, cb.minCrX, cb.maxCrX)) {
+                        sameCrs.add(cr.getName());
+                    }
+                }
+                report.add(candidateLine("SAME", 0, srcPb, sameCrs, 0, 0));
+            }
+        }
         if (cb.slrIds.size() != 1) {
             System.out.println("RELOC_CHECK multi-SLR core: only SAME (dRow=0) cross-FPGA reuse applies");
             return;
         }
         int srcId = cb.slrIds.iterator().next();
         SlrGeometry srcSlr = slrs.get(srcId);
-        record Candidate(String label, int dRow, String pblock) {}
+        record Candidate(String label, int dRow, String pblock, Set<String> bandCrs) {}
         List<Candidate> candidates = new ArrayList<>();
+        ClockRegion[][] grid = dev.getClockRegions();
         if (isVersal) {
-            ClockRegion[][] grid = dev.getClockRegions();
             ClockRegion src = grid[cb.minCrY][cb.minCrX];
             int height = cb.maxCrY - cb.minCrY + 1;
             for (int y = srcSlr.minCrY; y + height - 1 <= srcSlr.maxCrY; y++) {
@@ -359,23 +396,22 @@ public class RelocateStitch {
                 if (emptyClockRegion(src) || emptyClockRegion(dst) || emptyClockRegion(grid[y][cb.maxCrX])
                     || emptyClockRegion(grid[lastY][cb.minCrX]) || emptyClockRegion(grid[lastY][cb.maxCrX])) continue;
                 int dr = dst.getUpperLeft().getRow() - src.getUpperLeft().getRow();
-                List<ClockRegion> band = new ArrayList<>();
-                for (int r = y; r <= lastY; r++) {
-                    for (int c = cb.minCrX; c <= cb.maxCrX; c++) {
-                        if (!emptyClockRegion(grid[r][c])) band.add(grid[r][c]);
-                    }
-                }
-                candidates.add(new Candidate("intra-SLR", dr, formatPblock(band)));
+                List<ClockRegion> band = collectBand(grid, y, lastY, cb.minCrX, cb.maxCrX);
+                Set<String> bandCrs = new TreeSet<>(band.stream().map(ClockRegion::getName).toList());
+                candidates.add(new Candidate("intra-SLR", dr, formatPblock(band), bandCrs));
             }
         } else {
             for (SlrGeometry dstSlr : slrs.values()) {
                 int dCrY = dstSlr.minCrY - srcSlr.minCrY;
+                List<ClockRegion> band = collectBand(grid, cb.minCrY + dCrY, cb.maxCrY + dCrY, cb.minCrX, cb.maxCrX);
+                Set<String> bandCrs = new TreeSet<>(band.stream().map(ClockRegion::getName).toList());
                 candidates.add(new Candidate(dstSlr.name, dstSlr.minRow - srcSlr.minRow,
-                    formatPblock(cb.minCrX, cb.minCrY + dCrY, cb.maxCrX, cb.maxCrY + dCrY)));
+                    formatPblock(cb.minCrX, cb.minCrY + dCrY, cb.maxCrX, cb.maxCrY + dCrY), bandCrs));
             }
         }
         for (Candidate candidate : candidates) {
             int dr = candidate.dRow();
+            Set<String> dstCrs = new TreeSet<>(candidate.bandCrs());
             int siteOk = 0, siteBad = 0;
             for (SiteInst si : core.getSiteInsts()) {
                 Site srcSite = si.getSite();
@@ -387,6 +423,9 @@ public class RelocateStitch {
                     && idx < dstT.getSites().length
                     && dstT.getSites()[idx].getSiteTypeEnum() == srcSite.getSiteTypeEnum()) {
                     siteOk++;
+                    if (report != null && dstT.getSites()[idx].getClockRegion() != null) {
+                        dstCrs.add(dstT.getSites()[idx].getClockRegion().getName());
+                    }
                 } else {
                     siteBad++;
                 }
@@ -411,7 +450,21 @@ public class RelocateStitch {
             System.out.printf("RELOC_CHECK %s(dRow=%+d,pblock=%s): sites=%d/%d(bad=%d) pips=%d/%d(bad=%d)%n",
                 candidate.label(), dr, candidate.pblock(),
                 siteOk, siteOk + siteBad, siteBad, pipOk, pipOk + pipBad, pipBad);
+            if (report != null) {
+                String target = dr == 0 ? "SAME" : isVersal ? "DROW=" + dr : candidate.label();
+                report.add(candidateLine(target, dr, candidate.pblock(), dstCrs, siteBad, pipBad));
+            }
         }
+    }
+
+    private static List<ClockRegion> collectBand(ClockRegion[][] grid, int r0, int r1, int c0, int c1) {
+        List<ClockRegion> band = new ArrayList<>();
+        for (int r = r0; r <= r1; r++) {
+            for (int c = c0; c <= c1; c++) {
+                if (!emptyClockRegion(grid[r][c])) band.add(grid[r][c]);
+            }
+        }
+        return band;
     }
 
     private static void relocateCoreInPlace(
@@ -589,7 +642,7 @@ public class RelocateStitch {
     private static void printUsage() {
         System.err.println(
             "Usage:\n"
-            + "  RelocateStitch --check-reloc --core-dcp <dcp> [--core-edf <edf>]\n"
+            + "  RelocateStitch --check-reloc --core-dcp <dcp> [--core-edf <edf>] [--report <path>]\n"
             + "  RelocateStitch --shell-dcp <dcp> [--shell-edf <edf>] --core-dcp <dcp> [--core-edf <edf>]\n"
             + "                 --inst <hierPath>[:<SAME|SLRn|DROW=int>] [--inst ...]\n"
             + "                 [--init-patch <hierCellPath>=<INIT>] [--out-dcp <dcp> | --dry-run]\n"
@@ -643,7 +696,19 @@ public class RelocateStitch {
 
         if (checkReloc) {
             check(coreDcp != null, "--check-reloc requires --core-dcp");
-            checkRelocFeasibility(coreDcp, coreEdf);
+            List<String> report = reportPath == null ? null : new ArrayList<>();
+            checkRelocFeasibility(coreDcp, coreEdf, report);
+            if (report != null) {
+                Path dst = Paths.get(reportPath).toAbsolutePath();
+                Files.createDirectories(dst.getParent());
+                Path tmp = Files.createTempFile(dst.getParent(), dst.getFileName().toString(), ".tmp");
+                try {
+                    Files.write(tmp, report);
+                    Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
+            }
             return;
         }
         if (shellDcp == null || coreDcp == null || specs.isEmpty() || (!dryRun && outDcp == null)) {

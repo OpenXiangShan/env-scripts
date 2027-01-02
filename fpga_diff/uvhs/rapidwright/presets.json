@@ -1,0 +1,61 @@
+{
+  "platforms": {
+    "vu19p": {
+      "part": "xcvu19p-fsva3824-2-e",
+      "signoff_platform": "U2",
+      "slr_preference": ["SLR1", "SLR3", "SLR0", "SLR2"],
+      "default_single_slr_pblocks": ["CLOCKREGION_X1Y6:CLOCKREGION_X6Y8"],
+      "max_cores_per_fpga": 4
+    },
+    "vp1902": {
+      "part": "xcvp1902-vsva6865-2MP-e-S",
+      "signoff_platform": "V1",
+      "source_slr": "S0",
+      "interior_cr_x": [1, 7],
+      "interior_cr_y": [1, 5],
+      "max_cores_per_fpga": 5
+    }
+  },
+  "cpus": {
+    "boom": {"core_modules": ["SameLane", "BoomTile"], "ooc_hold_uncertainty": 0.25},
+    "kmh": {
+      "core_modules": ["RW_XS_CORE_BOX", "XSCore"],
+      "vu19p": {
+        "cross_fpga_pblocks": [
+          "SLICE_X19Y0:SLICE_X348Y239",
+          "SLICE_X0Y240:SLICE_X348Y299",
+          "SLICE_X368Y0:SLICE_X431Y299",
+          "SLICE_X0Y300:SLICE_X431Y419",
+          "SLICE_X0Y420:SLICE_X348Y479",
+          "SLICE_X368Y420:SLICE_X431Y479",
+          "SLICE_X0Y480:SLICE_X431Y539",
+          "SLICE_X19Y540:SLICE_X431Y599",
+          "SLICE_X19Y600:SLICE_X292Y719",
+          "SLICE_X301Y600:SLICE_X431Y659",
+          "SLICE_X321Y660:SLICE_X431Y719",
+          "SLICE_X19Y720:SLICE_X431Y839",
+          "SLICE_X19Y840:SLICE_X348Y899",
+          "SLICE_X0Y900:SLICE_X348Y1079",
+          "SLICE_X19Y1080:SLICE_X431Y1139",
+          "SLICE_X19Y1140:SLICE_X348Y1199",
+          "RAMB36_X1Y0:RAMB36_X5Y239",
+          "RAMB18_X1Y0:RAMB18_X5Y479",
+          "DSP48E2_X1Y0:DSP48E2_X4Y479",
+          "DSP48E2_X5Y0:DSP48E2_X5Y239",
+          "DSP48E2_X5Y288:DSP48E2_X5Y479",
+          "URAM288_X0Y0:URAM288_X0Y159",
+          "URAM288_X0Y192:URAM288_X0Y319",
+          "LAGUNA_X0Y120:LAGUNA_X1Y359",
+          "LAGUNA_X2Y0:LAGUNA_X27Y959",
+          "LAGUNA_X28Y360:LAGUNA_X29Y599",
+          "LAGUNA_X30Y0:LAGUNA_X31Y599",
+          "BUFGCE_X1Y192:BUFGCE_X1Y215"
+        ],
+        "contain_routing": 0,
+        "allow_internal_bufg": 1
+      },
+      "vp1902": {"contain_routing": 0, "allow_internal_bufg": 1}
+    },
+    "xiangshan": "kmh"
+  }
+}
