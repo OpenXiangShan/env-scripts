@@ -67,8 +67,23 @@ UVHS_PNR_INCR_MODE ?= auto
 UVHS_PNR_INCR_FPGA ?=
 UVHS_PNR_GEN_ONLY ?= 0
 UVHS_RAPIDWRIGHT ?= auto
+UVHS_DFX ?= auto
 ifeq ($(and $(filter 1,$(words $(UVHS_RAPIDWRIGHT))),$(filter auto on off,$(UVHS_RAPIDWRIGHT))),)
 $(error UVHS_RAPIDWRIGHT must be auto, on, or off, got '$(UVHS_RAPIDWRIGHT)')
+endif
+ifeq ($(and $(filter 1,$(words $(UVHS_DFX))),$(filter auto on off,$(UVHS_DFX))),)
+$(error UVHS_DFX must be auto, on, or off, got '$(UVHS_DFX)')
+endif
+ifeq ($(UVHS_DFX),on)
+ifneq ($(UVHS_PLATFORM),VP1902)
+$(error UVHS_DFX=on requires UVHS_PLATFORM=VP1902)
+endif
+ifeq ($(UVHS_RAPIDWRIGHT),on)
+$(error UVHS_DFX=on conflicts with UVHS_RAPIDWRIGHT=on)
+endif
+ifeq ($(UVHS_PNR_GEN_ONLY),1)
+$(error UVHS_DFX=on conflicts with UVHS_PNR_GEN_ONLY=1)
+endif
 endif
 UVHS_BACKEND_SUCCESS_MARKER := $(if $(filter 1,$(UVHS_PNR_GEN_ONLY)),UVHS_PNR_GEN_SUCCESS,UVHS_BACKEND_SUCCESS)
 
@@ -143,7 +158,7 @@ UVHS_FLOW_ENV = \
 	UVHS_PNR_INCR_FPGA="$(UVHS_PNR_INCR_FPGA)" \
 	UVHS_PNR_GEN_ONLY="$(UVHS_PNR_GEN_ONLY)"
 
-.PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
+.PHONY: uvhs uvhs_project _uvhs_filelist uvhs_preflight uvhs_prepare \
 	uvhs_frontend _uvhs_frontend_run uvhs_backend uvhs_clean uvhs_write_bitstream \
 	uvhs_halt_soc uvhs_reset_cpu uvhs_write_ddr uvhs_write_flash \
 	uvhs_ila_arm uvhs_ila_upload uvhs_vcd uvhs_ila_clear \
@@ -243,11 +258,16 @@ uvhs_prepare: uvhs_preflight
 	$(UVHS_FLOW_ENV) bash "$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
 		$(UVHS_PREPARE_IP_ARGS)
 
-uvhs_project: uvhs_prepare
+define uvhs_update_filelist
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
+endef
+
+uvhs_project: uvhs_prepare
+uvhs_project _uvhs_filelist:
+	$(uvhs_update_filelist)
 
 uvhs_frontend: uvhs_project
 	$(MAKE) _uvhs_frontend_run FPGA_BACKEND=uvhs
@@ -260,12 +280,28 @@ _uvhs_frontend_run:
 		grep -Fxq UVHS_FRONTEND_SUCCESS frontend_run.log'
 
 # Keep frontend and backend serialized even when the caller enables parallel make.
-ifneq ($(or $(filter off,$(UVHS_RAPIDWRIGHT)),$(filter 1,$(UVHS_PNR_GEN_ONLY))),)
+UVHS_RAPIDWRIGHT_RUN = $(UVHS_TOOL_ENV) python3 -B "$(RAPIDWRIGHT_DIR)/scripts/auto_reuse.py" run $(RAPIDWRIGHT_AUTO_ARGS)
+ifeq ($(UVHS_PNR_GEN_ONLY),1)
+uvhs: uvhs_frontend
+	$(MAKE) uvhs_backend
+else ifneq ($(and $(filter VP1902,$(UVHS_PLATFORM)),$(filter-out off,$(UVHS_DFX)),$(filter-out on,$(UVHS_RAPIDWRIGHT))),)
+uvhs: uvhs_project
+	$(UVHS_TOOL_ENV) python3 -B "$(DFX_DIR)/scripts/auto_dfx.py" run $(DFX_AUTO_ARGS)
+else ifeq ($(UVHS_RAPIDWRIGHT),off)
 uvhs: uvhs_frontend
 	$(MAKE) uvhs_backend
 else
 uvhs: uvhs_project
-	$(UVHS_TOOL_ENV) python3 -B "$(RAPIDWRIGHT_DIR)/scripts/auto_reuse.py" run $(RAPIDWRIGHT_AUTO_ARGS)
+	$(UVHS_RAPIDWRIGHT_RUN)
+endif
+
+.PHONY: _uvhs_after_dfx_fallback
+_uvhs_after_dfx_fallback:
+ifeq ($(UVHS_RAPIDWRIGHT),off)
+	$(MAKE) _uvhs_frontend_run FPGA_BACKEND=uvhs
+	$(MAKE) uvhs_backend FPGA_BACKEND=uvhs
+else
+	$(UVHS_RAPIDWRIGHT_RUN)
 endif
 
 define uvhs_require_backend

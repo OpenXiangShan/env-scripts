@@ -1,8 +1,47 @@
 # VP1902 partitioned incremental PnR
 
-On VP1902, UVHS disables native incremental reuse. These opt-in targets use
-DFX to rebuild one reconfigurable partition (RP) offline and produce a full
-V1 image. They do not perform runtime partial reconfiguration.
+## Automatic VP1902 reuse (`UVHS_DFX`)
+
+From `fpga_diff`, preview the decision after project preparation, then build
+a full V1 image. DFX rebuilds one reconfigurable partition (RP) offline.
+
+```bash
+make uvhs_dfx_plan UVHS_PLATFORM=VP1902 DIFFTEST_HOSTIF=GBUS CPU=nutshell CORE_DIR="$base"
+make uvhs UVHS_PLATFORM=VP1902 DIFFTEST_HOSTIF=GBUS CPU=nutshell CORE_DIR="$base"
+make uvhs UVHS_PLATFORM=VP1902 DIFFTEST_HOSTIF=GBUS CPU=nutshell CORE_DIR="$next"
+```
+
+- `UVHS_DFX=auto` (default) selects `NutShell` for `nutshell` or `BoomTile`
+  for `boom`. It requires one kept FPGA and one reachable RP instance
+  without parameter overrides or arrays. Ineligible designs continue through
+  RapidWright selection or the standard UVHS flow.
+- `UVHS_DFX=on` requires eligibility and conflicts with `UVHS_RAPIDWRIGHT=on`
+  and `UVHS_PNR_GEN_ONLY=1`. Source-level RP interface changes produce a new
+  shell key and rebuild the parent. For an existing cached key, a post-synthesis
+  port mismatch fails the build instead of rebuilding the parent.
+- `UVHS_DFX=off` bypasses DFX. VU19P, generation-only builds and explicit
+  RapidWright builds keep their existing flows.
+
+On a miss, UVHS implements and signs off the parent. `DFX_CACHE_DIR`
+(default `~/.cache/fpga_diff/vp1902-dfx`) stores the routed checkpoints,
+Abstract Shell, port signature and pre-PnR `hw.dat`. Private RP edits reuse
+the shell; changes to static RTL, the RP interface, probes or build settings
+invalidate it. On a hit, UVHS routes the replacement in the Abstract Shell,
+reassembles the image and runs signoff. In `auto`, a port mismatch rebuilds
+the parent with the replacement already synthesized.
+
+For a submodule such as KMH `Frontend` or `L2Top`, supply a validated
+clock-region rectangle for that design and disable probes inside the RP:
+
+```bash
+make uvhs UVHS_PLATFORM=VP1902 DIFFTEST_HOSTIF=GBUS CPU=kmh CORE_DIR="$base" \
+  UVHS_DFX=on DFX_RP_MOD=Frontend DFX_SLR=1 DFX_PBLOCK_RANGE="$range" UVHS_PROBE_TCL=
+```
+
+`DFX_MODULE_FILE` (relative to `CORE_DIR`) and `DFX_RP_CELL` can specify
+the source and full cell path. Both must match the detected instance.
+
+## Manual implementation
 
 Choose a single instance with a fixed port signature across reconfigurable
 modules (RMs). Keep `FpgaTop`, `u_difftest_ctrl` and its BUFGCEs, CIPS,
@@ -19,7 +58,7 @@ both shells once, then choose a child path:
 - **B (`uvhs_dfx_locked`)**: implement the new RM directly against the
   routing-locked static design.
 
-## Example: one B0.F3 slot
+### Example: one B0.F3 slot
 
 From `fpga_diff`, set `base` and `next` to absolute release build directories.
 Use a fresh output root. The stub copy replaces only `rtl/<module>.sv`

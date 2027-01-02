@@ -1,0 +1,4 @@
+{
+  "nutshell": {"rp_module": "NutShell", "slr": 1, "pblock_range": "CLOCKREGION_S1X2Y1:CLOCKREGION_S1X5Y2"},
+  "boom": {"rp_module": "BoomTile", "slr": 1, "pblock_range": "CLOCKREGION_S1X1Y2:CLOCKREGION_S1X4Y5"}
+}

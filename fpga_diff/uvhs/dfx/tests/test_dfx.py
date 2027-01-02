@@ -192,6 +192,44 @@ class MakeTests(unittest.TestCase):
         self.assertIn('auto_reuse.py" run --mode "auto"', output)
         self.assertNotIn('/uvhs/dfx/', output)
 
+    def test_dfx_dispatch(self):
+        flags = ['CPU=nutshell', 'UVHS_DDR_AXI_WIDTH=64', 'UVHS_PLATFORM=VP1902', 'DIFFTEST_HOSTIF=GBUS']
+        for target, command in [('uvhs', 'run'), ('uvhs_dfx_plan', 'plan')]:
+            output = self.dry_run(target, *flags)
+            self.assertIn(f'auto_dfx.py" {command} --mode "auto"', output)
+            self.assertNotIn('auto_reuse.py', output)
+            self.assertIn('--slr ""', output)
+        output = self.dry_run('uvhs_dfx_plan', *flags, 'UVHS_RAPIDWRIGHT=on', 'DFX_SLR=2',
+                              'UVHS_LUT_FILL_RATE=70', 'UVHS_LUT6_FILL_RATE=35')
+        for token in ('--rapidwright-mode "on"', '--slr "2"', '--lut-fill-rate "70"', '--lut6-fill-rate "35"'):
+            self.assertIn(token, output)
+        output = self.dry_run('_uvhs_filelist', *flags, 'FPGA_BACKEND=uvhs')
+        self.assertIn('update_core_flist.sh', output)
+        self.assertNotIn('prepare_ip.sh', output)
+        for flag in ('UVHS_DFX=off', 'UVHS_RAPIDWRIGHT=on'):
+            output = self.dry_run('uvhs', *flags, flag)
+            self.assertNotIn('auto_dfx.py', output)
+            self.assertIn('auto_reuse.py', output)
+        output = self.dry_run('uvhs', *flags, 'UVHS_PNR_GEN_ONLY=1')
+        self.assertIn('UVHS_PNR_GEN_SUCCESS', output)
+        self.assertNotIn('auto_dfx.py', output)
+        for mode, token in [('auto', 'auto_reuse.py'), ('off', 'frontend_run.tcl')]:
+            output = self.dry_run('_uvhs_after_dfx_fallback', *flags, 'FPGA_BACKEND=uvhs', f'UVHS_RAPIDWRIGHT={mode}')
+            self.assertIn(token, output)
+            self.assertNotIn('update_core_flist.sh', output)
+
+    def test_dfx_guards(self):
+        for flags, error in [(['UVHS_DFX=on off'], 'must be auto, on, or off'),
+                             (['UVHS_DFX=on'], 'requires UVHS_PLATFORM=VP1902'),
+                             (['UVHS_PLATFORM=VP1902', 'UVHS_DFX=on', 'UVHS_PNR_GEN_ONLY=1'],
+                              'conflicts with UVHS_PNR_GEN_ONLY=1'),
+                             (['UVHS_PLATFORM=VP1902', 'UVHS_DFX=on', 'UVHS_RAPIDWRIGHT=on'],
+                              'conflicts with UVHS_RAPIDWRIGHT=on')]:
+            result = subprocess.run(['make', '-n', 'uvhs', *flags], cwd=FPGA_DIFF, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('UVHS_DFX', result.stderr)
+            self.assertIn(error, result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,9 +1,11 @@
-# Opt-in VP1902 partitioned implementation. No implicit rebuilds of the static design.
+# VP1902 partitioned implementation and automatic Abstract Shell reuse.
 DFX_DIR := $(UVHS_ROOT_DIR)/uvhs/dfx
+DFX_CACHE_DIR ?= $(HOME)/.cache/fpga_diff/vp1902-dfx
 DFX_VIVADO ?= $(if $(and $(UV_ROOT),$(wildcard $(UV_ROOT)/bin/patched_vivado)),$(UVHS_COMPILATION_DIR)/patched_vivado_compat.sh,$(if $(UV_XILINX_VIVADO),$(UV_XILINX_VIVADO)/bin/vivado,vivado))
 DFX_VIVADO_CMD = $(if $(findstring /,$(DFX_VIVADO)),$(abspath $(DFX_VIVADO)),$(DFX_VIVADO))
 DFX_PART ?= xcvp1902-vsva6865-2MP-e-S
 DFX_THREADS ?= $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
+DFX_AUTO_SLR := $(DFX_SLR)
 DFX_SLR ?= 1
 DFX_STRATEGY ?= Strategy_uv_high_fanout_explore
 DFX_PR_VERIFY ?= 1
@@ -13,6 +15,8 @@ DFX_SKIP_BITSTREAM ?= 0
 ifneq ($(strip $(CPU)),)
 DFX_ROOT ?= $(if $(and $(strip $(ENV_SCRIPTS_HOME)),$(strip $(PRJ_NAME))),$(UVHS_WORK_DIR)/dfx,)
 endif
+# Automatic builds derive the slot from UVHS_KEEP_FPGAS unless explicitly set.
+DFX_AUTO_SLOT := $(DFX_SLOT)
 DFX_SLOT ?= B0.F3
 DFX_SLOT_DIR ?= $(UVHS_WORK_DIR)/hw.dat/Compile/PnR/$(subst .,/,$(DFX_SLOT))/vivado/Rundir/$(DFX_STRATEGY)
 DFX_RTL_DIR ?= $(CORE_DIR)/rtl
@@ -24,9 +28,30 @@ DFX_ABS_DIR ?= $(DFX_ROOT)/abs
 DFX_LOCKED_DIR ?= $(DFX_ROOT)/locked
 DFX_SIGNOFF_SLOTS ?= $(DFX_SLOT)=$(DFX_ABS_DIR)
 DFX_SIGNOFF_DIR ?= $(DFX_ROOT)/signoff
+DFX_SIGNOFF_PROJECT_DIR ?= $(UVHS_WORK_DIR)
 
-.PHONY: dfx_check_root uvhs_dfx_stub uvhs_dfx_ooc uvhs_dfx_parent uvhs_dfx_export \
+DFX_AUTO_ARGS = \
+	--mode "$(UVHS_DFX)" --make "$(MAKE)" --fpga-diff-dir "$(UVHS_ROOT_DIR)" \
+	--work-dir "$(UVHS_WORK_DIR)" --core-dir "$(CORE_DIR)" --filelist "$(UVHS_FILELIST)" --cpu "$(CPU)" \
+	--platform "$(UVHS_PLATFORM_SLUG)" --keep-fpgas "$(UVHS_KEEP_FPGAS)" --part "$(DFX_PART)" \
+	--slot "$(DFX_AUTO_SLOT)" --strategy "$(DFX_STRATEGY)" --slr "$(DFX_AUTO_SLR)" \
+	--rp-mod "$(DFX_RP_MOD)" --rp-cell "$(DFX_RP_CELL)" --module-file "$(DFX_MODULE_FILE)" \
+	--pblock-range "$(DFX_PBLOCK_RANGE)" --ooc-filelist "$(DFX_FILELIST)" --extra-rtl "$(DFX_EXTRA_RTL)" \
+	--cache-dir "$(if $(strip $(DFX_CACHE_DIR)),$(abspath $(DFX_CACHE_DIR)))" \
+	--vivado "$(DFX_VIVADO_CMD)" --threads "$(DFX_THREADS)" --pr-verify "$(DFX_PR_VERIFY)" \
+	--skip-bitstream "$(DFX_SKIP_BITSTREAM)" --probe-tcl "$(UVHS_PROBE_PATH)" --no-diff "$(NO_DIFF)" \
+	--hostif "$(DIFFTEST_HOSTIF)" --ddr-ecc "$(DDR_ECC)" --cpu-freq-hz "$(UVHS_CPU_FREQ_HZ)" \
+	--lut-fill-rate "$(UVHS_LUT_FILL_RATE)" --lut6-fill-rate "$(UVHS_LUT6_FILL_RATE)" \
+	--global-clocks "$(UVHS_VP1902_GLOBAL_CLOCKS)" --extra-blackboxes "$(UVHS_EXTRA_BLACKBOXES)" \
+	--rapidwright-mode "$(UVHS_RAPIDWRIGHT)" \
+	--pnr-gen-only "$(UVHS_PNR_GEN_ONLY)" --incr-dcp "$(UVHS_PNR_INCR_DCP_PATH)" \
+	--incr-mode "$(UVHS_PNR_INCR_MODE)" --pnr-fpgas "$(UVHS_PNR_FPGAS)"
+
+.PHONY: dfx_check_root uvhs_dfx_plan uvhs_dfx_stub uvhs_dfx_ooc uvhs_dfx_parent uvhs_dfx_export \
 	uvhs_dfx_abs uvhs_dfx_locked uvhs_dfx_signoff
+
+uvhs_dfx_plan: uvhs_project
+	$(UVHS_TOOL_ENV) python3 -B "$(DFX_DIR)/scripts/auto_dfx.py" plan $(DFX_AUTO_ARGS)
 
 dfx_check_root:
 	@test -n "$(strip $(DFX_ROOT))" || { echo "ERROR: set CPU or DFX_ROOT" >&2; exit 2; }
@@ -84,6 +109,6 @@ uvhs_dfx_locked: dfx_check_root
 
 uvhs_dfx_signoff: dfx_check_root
 	VIVADO_BIN="$(DFX_VIVADO_CMD)" bash "$(UVHS_ROOT_DIR)/uvhs/rapidwright/scripts/run_signoff.sh" \
-		--project-dir "$(abspath $(UVHS_WORK_DIR))" --work-dir "$(abspath $(DFX_SIGNOFF_DIR))" \
+		--project-dir "$(abspath $(DFX_SIGNOFF_PROJECT_DIR))" --work-dir "$(abspath $(DFX_SIGNOFF_DIR))" \
 		--platform V1 --strategy "$(DFX_STRATEGY)" --threads "$(DFX_THREADS)" \
 		$(foreach s,$(DFX_SIGNOFF_SLOTS),--slot "$(s)")
