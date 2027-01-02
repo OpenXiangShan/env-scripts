@@ -3,9 +3,13 @@
 ################################################################################
 
 set uvhs_base_assemble ./script/1B_4F_HGC_assemble.tcl
-set uvhs_target_fpga b0.f2
+set uvhs_single_fpga [uvhs::single_fpga]
 set uvhs_known_fpgas {b0.f0 b0.f1 b0.f2 b0.f3}
-set uvhs_keep_fpgas [uvhs::parse_keep_fpgas $uvhs_target_fpga $uvhs_target_fpga]
+if {$uvhs_single_fpga ne ""} {
+    set uvhs_keep_fpgas [list $uvhs_single_fpga]
+} else {
+    set uvhs_keep_fpgas [uvhs::parse_keep_fpgas b0.f2 b0.f2]
+}
 
 if {![file exists $uvhs_base_assemble]} {
     error "missing base assembly file: $uvhs_base_assemble"

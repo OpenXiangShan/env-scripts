@@ -3,6 +3,9 @@ UVHS_COMPILATION_DIR := $(UVHS_ROOT_DIR)/uvhs/compilation
 UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 
 UVHS_PLATFORM ?= VU19P
+UVHS_SINGLE_FPGA ?=
+UVHS_GCLK_LIST ?=
+UVHS_ALLOCATE_BOARD ?=
 ifeq ($(filter VU19P VP1902,$(UVHS_PLATFORM)),)
 $(error UVHS_PLATFORM must be VU19P or VP1902, got '$(UVHS_PLATFORM)')
 endif
@@ -16,7 +19,7 @@ UVHS_RUNTIME_TO ?= $(strip $(UVHS_KEEP_FPGAS))
 UVHS_BIND_UART_DEFAULT := 0
 else
 UVHS_PLATFORM_SLUG := vu19p
-UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
+UVHS_KEEP_FPGAS ?= $(if $(strip $(UVHS_SINGLE_FPGA)),$(UVHS_SINGLE_FPGA),b0.f0 b0.f1 b0.f2)
 UVHS_SHELL_BIN := uv_shell
 UVHS_RT_SHELL_ARGS := -rt_shell -workdir
 UVHS_RUNTIME_TO ?=
@@ -103,6 +106,9 @@ UVHS_TOOL_ENV = \
 	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH:/sbin:/usr/sbin" \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" \
+	UVHS_ALLOCATE_BOARD="$(UVHS_ALLOCATE_BOARD)" \
+	UVHS_SINGLE_FPGA="$(strip $(UVHS_SINGLE_FPGA))" \
+	UVHS_GCLK_LIST="$(UVHS_GCLK_LIST)" \
 	UVHS_RUNTIME_TO="$(UVHS_RUNTIME_TO)" \
 	UVHS_CPU_FREQ_HZ="$(UVHS_CPU_FREQ_HZ)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
@@ -245,6 +251,7 @@ uvhs_prepare: uvhs_preflight
 
 uvhs_project: uvhs_prepare
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+		UVHS_SINGLE_FPGA="$(strip $(UVHS_SINGLE_FPGA))" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)

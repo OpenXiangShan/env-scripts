@@ -109,12 +109,16 @@ generate_uvhs_filelist() {
   local hostif=${DIFFTEST_HOSTIF:-XDMA}
   [[ $hostif == XDMA || $hostif == GBUS ]] ||
     rtl_flist_fail "DIFFTEST_HOSTIF must be XDMA or GBUS: $hostif"
+  local single_fpga=${UVHS_SINGLE_FPGA:-}
   local platform=${UVHS_PLATFORM:-VU19P}
   [[ $platform == VU19P || $platform == VP1902 ]] ||
     rtl_flist_fail "UVHS_PLATFORM must be VU19P or VP1902: $platform"
   local no_diff=${NO_DIFF:-0}
   [[ $no_diff == 0 || $no_diff == 1 ]] ||
     rtl_flist_fail "NO_DIFF must be 0 or 1: $no_diff"
+  if [[ -n $single_fpga && ( $platform != VU19P || ! ${single_fpga,,} =~ ^b0\.f[0-3]$ ) ]]; then
+    rtl_flist_fail "UVHS_SINGLE_FPGA requires VU19P and b0.f0..b0.f3: $single_fpga"
+  fi
   if [[ $platform == VP1902 && $no_diff == 0 && $hostif == XDMA ]]; then
     rtl_flist_fail "UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1"
   fi
@@ -152,6 +156,9 @@ generate_uvhs_filelist() {
         rtl_flist_fail "DIFFTEST_HOST_DEFINE=$host_define does not match DIFFTEST_HOSTIF=$hostif"
       fi
       printf '+define+%s\n' "$host_define"
+      if [[ $hostif == GBUS && -n $single_fpga ]]; then
+        printf '+define+UVHS_NO_FLASH_GBUS\n'
+      fi
     fi
     tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu" "$core_rtl_dir/FpgaTop.sv"
     printf '+define+DDR4_16G_X8\n+define+DQ64\n+define+DDR4_2400\n'

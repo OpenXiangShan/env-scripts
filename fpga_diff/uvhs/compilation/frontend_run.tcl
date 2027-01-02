@@ -103,6 +103,9 @@ set_option global.log.label MEMORY
 set_option syn.checkMultiDriver false
 set_option syn.multipleDriverConflict WOR
 set_option syn.engine uvsyn
+if {[uvhs::single_fpga] ne ""} {
+    set_option syn.inline.neverModules xilnx_crg
+}
 set_option time.auto_clock_config true
 set_option clock.transform_clock.multi_iteration true
 set_option clock.glitch.force_transform true
@@ -111,6 +114,7 @@ set_option time.enable_sign_off true
 set_option time.incremental_sign_off true
 set_option signal.uhd.sampling_clock.allow_local_clock true
 
+uvhs::apply_gclk_list
 set design_top fpga_top_debug
 set ddr_inst_path ${design_top}.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 uvhs::board::frontend_setup

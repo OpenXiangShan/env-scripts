@@ -34,6 +34,7 @@ set_option clock.async_control.force_accept true
 set_option time.enable_sign_off true
 set_option time.incremental_sign_off true
 
+uvhs::apply_gclk_list
 uvhs::board::backend_setup
 
 create_design -name test
@@ -44,7 +45,7 @@ if {[llength $uvhs_ddr_cell] != 1} {
     error "expected one UVHS DUT DDR instance, got [llength $uvhs_ddr_cell]"
 }
 set fpga_diff_flash_fpga [uvhs::board::partition [lindex $uvhs_ddr_cell 0]]
-if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f1 f2 f3}} {
+if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {none f0 f1 f2 f3}} {
     error "partition.tcl did not record fpga_diff_flash_fpga"
 }
 set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
@@ -186,6 +187,9 @@ if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
         lappend gbus_payload_buses {*}$gbus_host_buses
     }
     foreach gbus_payload_bus $gbus_payload_buses {
+        if {$fpga_diff_flash_fpga eq "none" && [string match core_def/U_UVHS_FLASH_GBUS/* $gbus_payload_bus]} {
+            continue
+        }
         set is_host_bus [expr {$gbus_payload_bus in $gbus_host_buses}]
         for {set gbus_payload_bit 0} {$gbus_payload_bit < 256} {incr gbus_payload_bit} {
             set matched_pin [get_pins -quiet [format {%s[%d]} $gbus_payload_bus $gbus_payload_bit]]

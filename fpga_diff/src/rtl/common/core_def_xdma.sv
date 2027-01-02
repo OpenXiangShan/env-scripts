@@ -192,6 +192,7 @@ module core_def (
   `AXI3_WIRES(uvhs_flash_axi, 32, 64, 8);
 `endif
 
+`ifndef UVHS_NO_FLASH_GBUS
   uvw_general_bus U_UVHS_FLASH_GBUS (
       .dut_axi_aclk    (ref_clk_i),
       .dut_axi_aclk_en (1'b1),
@@ -200,6 +201,21 @@ module core_def (
       .sysbus_ghbd_o   (),
       .sysbus_ghbd_i   (256'b0)
   );
+`else
+  // Single-FPGA GBus mode omits U_UVHS_FLASH_GBUS so U_GBUS_HOST is the sole
+  // generalBus endpoint (deterministic instance=0) on this FPGA.
+  assign {uvhs_flash_axi_awid, uvhs_flash_axi_awaddr, uvhs_flash_axi_awlen,
+          uvhs_flash_axi_awsize, uvhs_flash_axi_awburst, uvhs_flash_axi_awlock,
+          uvhs_flash_axi_awcache, uvhs_flash_axi_awprot, uvhs_flash_axi_awqos,
+          uvhs_flash_axi_awvalid} = '0;
+  assign {uvhs_flash_axi_wid, uvhs_flash_axi_wdata, uvhs_flash_axi_wstrb,
+          uvhs_flash_axi_wlast, uvhs_flash_axi_wvalid} = '0;
+  assign {uvhs_flash_axi_arid, uvhs_flash_axi_araddr, uvhs_flash_axi_arlen,
+          uvhs_flash_axi_arsize, uvhs_flash_axi_arburst, uvhs_flash_axi_arlock,
+          uvhs_flash_axi_arcache, uvhs_flash_axi_arprot, uvhs_flash_axi_arqos,
+          uvhs_flash_axi_arvalid} = '0;
+  assign {uvhs_flash_axi_bready, uvhs_flash_axi_rready} = 2'b11;
+`endif
 `endif
 
   // -------------------------------------------------------------------------

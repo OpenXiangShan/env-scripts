@@ -53,6 +53,28 @@ proc uvhs_write_atomic {path data} {
     file rename -force $temp_file $path
 }
 
+proc uvhs_recorded_flash_fpga {} {
+    if {[info exists ::uvhs_db_path] && $::uvhs_db_path ne ""} {
+        set flash_fpga_file [file join $::uvhs_db_path fpga_diff_flash_fpga]
+        if {[file isfile $flash_fpga_file]} {
+            set fh [open $flash_fpga_file r]
+            set recorded [string tolower [string trim [read $fh]]]
+            close $fh
+            return $recorded
+        }
+    }
+    return ""
+}
+
+proc uvhs_require_flash_gbus {} {
+    # A DB without a Flash endpoint must never write to the DiffTest host.
+    if {[uvhs_recorded_flash_fpga] eq "none" ||
+        ([info exists ::env(UVHS_FLASH_FPGA)] &&
+         [string equal -nocase [string trim $::env(UVHS_FLASH_FPGA)] none])} {
+        error "write_flash is unavailable: bitstream built without U_UVHS_FLASH_GBUS"
+    }
+}
+
 proc uvhs_hold_soc_for_download {} {
     foreach reset_name {rstn_sw6 rstn_sw5 rstn_sw4} {
         reset -name $reset_name -value 0
@@ -99,18 +121,14 @@ proc uvhs_release_cpu_after_memory {} {
 }
 
 proc uvhs_find_gbus_endpoint {{flash_instance_override ""}} {
+    uvhs_require_flash_gbus
     set ip_info [query -ipinfo -tclobj]
     set flash_fpga [expr {[info exists ::env(UVHS_FLASH_FPGA)] ? [string tolower [string trim $::env(UVHS_FLASH_FPGA)]] : ""}]
     if {$flash_fpga eq "" && [info exists ::uvhs_runtime_flash_fpga] && $::uvhs_runtime_flash_fpga ne ""} {
         set flash_fpga [string tolower [string trim $::uvhs_runtime_flash_fpga]]
     }
-    if {$flash_fpga eq "" && [info exists ::uvhs_db_path] && $::uvhs_db_path ne ""} {
-        set flash_fpga_file [file join $::uvhs_db_path fpga_diff_flash_fpga]
-        if {[file isfile $flash_fpga_file]} {
-            set fh [open $flash_fpga_file r]
-            set flash_fpga [string tolower [string trim [read $fh]]]
-            close $fh
-        }
+    if {$flash_fpga eq ""} {
+        set flash_fpga [uvhs_recorded_flash_fpga]
     }
     if {$flash_fpga ne "" && ![regexp {^f[0-9]+$} $flash_fpga]} {
         error "UVHS_FLASH_FPGA must be of the form f<N>, got '$flash_fpga'"
@@ -888,6 +906,7 @@ proc uvhs_execute_command {args} {
             if {[llength $args] != 4 && [llength $args] != 5} {
                 error "write_flash expects 3 or 4 arguments"
             }
+            uvhs_require_flash_gbus
             uvhs_hold_cpu_for_memory
             uvhs_write_flash_gbus {*}[lrange $args 1 end]
             uvhs_release_cpu_after_memory
@@ -989,6 +1008,13 @@ proc uvhs_initialize_runtime {} {
     }
     source $platform_runtime
 
+    if {[info exists ::env(UVHS_ALLOCATE_BOARD)] && [string trim $::env(UVHS_ALLOCATE_BOARD)] ne ""} {
+        set alloc_board [string trim $::env(UVHS_ALLOCATE_BOARD)]
+        puts "INFO: allocating UVHS multi-user board/FPGA target: $alloc_board"
+        allocate -board $alloc_board
+        set ::uvhs_allocated_board $alloc_board
+    }
+
     if {[info exists ::env(UVHS_DB_PATH)] && $::env(UVHS_DB_PATH) ne ""} {
         set db_path $::env(UVHS_DB_PATH)
     } else {
@@ -1013,5 +1039,15 @@ proc uvhs_initialize_runtime {} {
     query -fpgas -all
 }
 
-uvhs_initialize_runtime
-uvhs_serve_runtime_commands
+try {
+    uvhs_initialize_runtime
+    uvhs_serve_runtime_commands
+} finally {
+    if {[info exists ::uvhs_allocated_board]} {
+        try {
+            load_db -release
+        } finally {
+            deallocate
+        }
+    }
+}
