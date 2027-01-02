@@ -63,6 +63,7 @@ patch_signoff_constraints() {
   local udc="$signoff_dir/cstr/FPGA_filtered.udc"
   local clock_map="$signoff_dir/cstr.tcl"
   local alias_count
+  local v1_count
   local ddr_map_count
   local ddr_master_clock
   local identity_map_count
@@ -75,6 +76,45 @@ patch_signoff_constraints() {
     echo "ERROR: signoff constraints not found under $signoff_dir" >&2
     exit 1
   }
+
+  # P5 V1 tim_worker can emit a pre-rename MMCME5 name followed by its
+  # propagated name. Only repair unreferenced, unambiguous pairs.
+  v1_count=$(python3 - "$udc" <<'PYTHON'
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+udc = Path(sys.argv[1])
+text = udc.read_text()
+lines = text.splitlines(keepends=True)
+auto = r'clkout\d+_primitive(?:_\d+)?'
+uses = Counter(re.findall(rf'\b{auto}\b', text))
+created = set(re.findall(r'^\s*create_(?:generated_)?clock\s+.*?-name\s+[{"]?([^\s}"]+)', text, re.M))
+create = re.compile(rf'^create_generated_clock\s+-name\s+({auto})\s+'
+                    r'.*\buvw_system_bus_box/(?:[^\s\]]*/)?MMCME5_inst/CLKOUT\d+\]$')
+propagate = re.compile(r'^set_propagated_clock\s+\[get_clocks\s+(\S+)\]$')
+count = 0
+for i in range(len(lines) - 1):
+    clock = create.match(lines[i])
+    if not clock or uses[clock[1]] != 1:
+        continue
+    following = propagate.match(lines[i + 1])
+    if not following:
+        continue
+    name = following[1]
+    if (name[0], name[-1]) in (('{', '}'), ('"', '"')):
+        name = name[1:-1]
+    if not re.fullmatch(r'[A-Za-z0-9_.:/-]+', name) or name in created:
+        continue
+    lines[i] = lines[i].replace(clock[1], name, 1)
+    created.add(name)
+    count += 1
+if count:
+    udc.write_text(''.join(lines))
+print(count)
+PYTHON
+  )
 
   alias_count=$(grep -c '^create_generated_clock -name DDR_UI_CLK ' "$udc" || true)
   ddr_map_count=$(grep -oE '\{DDR_UI_CLK [^}]+\}' "$clock_map" | wc -l || true)
@@ -138,7 +178,7 @@ patch_signoff_constraints() {
     echo "ERROR: incomplete multicycle-path translation in $udc" >&2
     exit 1
   }
-  echo "INFO: normalized UVHS signoff constraints: DDR aliases=$alias_count, reset paths=$reset_count"
+  echo "INFO: normalized UVHS signoff constraints: DDR aliases=$alias_count, reset paths=$reset_count, V1 clocks=$v1_count"
 }
 
 wait_for_module_makefile() {
