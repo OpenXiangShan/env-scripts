@@ -24,6 +24,7 @@ test*
 !dingtalk_robot/tests/*.py
 !fpga_diff/uvhs/rapidwright/tests/
 !fpga_diff/uvhs/rapidwright/tests/*.py
+!fpga_diff/uvhs/compilation/test_*.py
 json/
 
 # python third-party libraries are stored temporarily

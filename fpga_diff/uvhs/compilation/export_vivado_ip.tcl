@@ -145,11 +145,33 @@ proc run_synthesis {run_name jobs} {
     return $run
 }
 
-proc run_and_copy_dcp {run_name out_file jobs force} {
-    if {[file exists $out_file] && !$force} {
-        puts "INFO: reuse existing $out_file"
-        return
+proc is_valid_dcp_file {path} {
+    if {![file isfile $path] || [file size $path] < 4} { return 0 }
+    set fd [open $path rb]
+    binary scan [read $fd 4] H* magic
+    close $fd
+    return [expr {$magic eq "504b0304"}]
+}
+
+proc is_valid_stub_file {path} {
+    return [expr {[file isfile $path] && [file size $path] > 0}]
+}
+
+proc reuse_cached_ip {force dcp stub} {
+    if {$force} { return 0 }
+    if {[is_valid_dcp_file $dcp] && [is_valid_stub_file $stub]} {
+        puts "INFO: reuse existing $dcp"
+        return 1
     }
+    if {[file exists $dcp] || [file exists $stub]} {
+        puts "WARNING: regenerating invalid or incomplete cached IP: $dcp $stub"
+        file delete -force $dcp $stub
+    }
+    return 0
+}
+
+proc run_and_copy_dcp {run_name out_file stub jobs force} {
+    if {[reuse_cached_ip $force $out_file $stub]} { return }
 
     set run [run_synthesis $run_name $jobs]
 
@@ -164,12 +186,7 @@ proc run_and_copy_dcp {run_name out_file jobs force} {
     puts "INFO: exported $out_file"
 }
 
-proc run_and_write_opened_dcp {run_name out_file jobs force} {
-    if {[file exists $out_file] && !$force} {
-        puts "INFO: reuse existing $out_file"
-        return
-    }
-
+proc run_and_write_opened_dcp {run_name out_file jobs} {
     run_synthesis $run_name $jobs
 
     catch {close_design}
@@ -227,7 +244,9 @@ proc clear_auto_incremental_imports {run_name} {
     }
 }
 
-proc verify_checkpoint {label dcp} {
+proc verify_checkpoint {label dcp stub} {
+    if {![is_valid_dcp_file $dcp]} { error "$label exported invalid checkpoint: $dcp" }
+    if {![is_valid_stub_file $stub]} { error "$label exported missing or empty stub: $stub" }
     open_checkpoint $dcp
     set cell_count [llength [get_cells -hier -quiet]]
     if {$cell_count == 0} {
@@ -302,19 +321,17 @@ proc export_xci_ip {name script out_file jobs force} {
     }
     generate_target all $ip
     catch {create_ip_run $ip}
-    run_and_copy_dcp ${name}_synth_1 $out_file $jobs $force
+    set stub [file join $::out_dir rtl stubs ${name}.v]
+    run_and_copy_dcp ${name}_synth_1 $out_file $stub $jobs $force
     copy_generated_stub xci $name
-    verify_checkpoint "IP $name" $out_file
+    verify_checkpoint "IP $name" $out_file $stub
 }
 
 proc export_bd_ip {name script out_file jobs force} {
     global out_dir
 
     set stub [file join $out_dir rtl stubs ${name}.v]
-    if {[file exists $out_file] && [file exists $stub] && !$force} {
-        puts "INFO: reuse existing $out_file and $stub"
-        return
-    }
+    if {[reuse_cached_ip $force $out_file $stub]} { return }
 
     if {[llength [get_files -quiet ${name}.bd]] == 0} {
         source_ip_tcl $script
@@ -333,11 +350,6 @@ proc export_bd_ip {name script out_file jobs force} {
     catch {make_wrapper -files $bd -top}
     copy_generated_stub bd $name
 
-    if {[file exists $out_file] && !$force} {
-        puts "INFO: reuse existing $out_file"
-        return
-    }
-
     # Build child IP OOC runs first, then synthesize the BD top as one
     # checkpoint.  This keeps the exported artifact as a single DCP while
     # letting Vivado handle encrypted or packaged IP internals through their
@@ -345,18 +357,15 @@ proc export_bd_ip {name script out_file jobs force} {
     create_and_launch_bd_ip_runs $bd $jobs
     set_property top $name [current_fileset]
     update_compile_order -fileset sources_1
-    run_and_write_opened_dcp synth_1 $out_file $jobs $force
-    verify_checkpoint "BD $name" $out_file
+    run_and_write_opened_dcp synth_1 $out_file $jobs
+    verify_checkpoint "BD $name" $out_file $stub
 }
 
 proc export_rtl_ip {name rtl_file out_file force} {
     global out_dir fpga_part
 
     set stub [file join $out_dir rtl stubs ${name}.v]
-    if {[file exists $out_file] && [file exists $stub] && !$force} {
-        puts "INFO: reuse existing $out_file and $stub"
-        return
-    }
+    if {[reuse_cached_ip $force $out_file $stub]} { return }
     if {![file exists $rtl_file]} {
         error "missing RTL source for $name: $rtl_file"
     }
@@ -371,7 +380,7 @@ proc export_rtl_ip {name rtl_file out_file force} {
     close_design
     catch {remove_files [get_files -quiet $rtl_file]}
     puts "INFO: exported RTL OOC checkpoint $out_file and stub $stub"
-    verify_checkpoint "RTL $name" $out_file
+    verify_checkpoint "RTL $name" $out_file $stub
 }
 
 set exports [uvhs::board::export_list $origin_dir $out_dir $no_diff $hostif]
