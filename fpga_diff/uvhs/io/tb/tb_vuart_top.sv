@@ -293,7 +293,14 @@ module tb_vuart_top (
       .vuart0_rd_en      (d_csr_rd_en),
       .vuart0_rd_addr    (d_csr_rd_addr),
       .vuart0_rdata      (d_csr_rdata),
-      .vuart0_rdata_vld  (d_csr_rdata_vld)
+      .vuart0_rdata_vld  (d_csr_rdata_vld),
+      .virtio_wr_en      (),
+      .virtio_wr_addr    (),
+      .virtio_wdata      (),
+      .virtio_rd_en      (),
+      .virtio_rd_addr    (),
+      .virtio_rdata      (32'd0),
+      .virtio_rdata_vld  (1'b0)
   );
 
   uvhs_vuart_16550 #(.ID_WIDTH(2)) u_vuart_ext (

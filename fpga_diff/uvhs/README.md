@@ -15,11 +15,14 @@ as `core_def/U_GBUS_HOST` on `b0.f2` on VU19P (single-FPGA VP1902 defaults to
 See [GBUS.md](GBUS.md) for the GBus architecture, build/run commands, register
 map, and troubleshooting.
 
-## Optional Virtual UART & Single-FPGA Multi-User Mode
+## Optional virtual IO and single-FPGA multi-user mode
 
 `UVHS_VUART_ENABLE=1` routes UART0 traffic from `FpgaTop` through the
 [virtual UART subsystem](io/README.md). By default the standard VU19P
-layout uses the physical USB-UART on `b0.f1`.
+layout uses the physical USB-UART on `b0.f1`. Independently, set
+`UVHS_VIRTIO_ENABLE=1` to attach six VirtIO-MMIO slots and coherent DMA
+through `FpgaTop.soc_dma`. See [virtual IO](io/README.md) for the bus
+width requirements and VirtIO-BLK example.
 
 For a compact CPU on VU19P, set `UVHS_SINGLE_FPGA` to `b0.f0` through
 `b0.f3`. [The VU19P partition script](platforms/vu19p/partition.tcl) places
@@ -132,10 +135,10 @@ committed runtime database and `UVHS_BACKEND_SUCCESS` in `backend_run.log`.
    `xdma_ep` for VU19P XDMA builds; `gbus_axilite_cdc`, plus `gbus_clk_wiz` on
    VU19P, for GBus builds). GBus generates the 256-bit GeneralBus and GeneralBD
    checkpoints from the local UVHS installation, while XDMA and `NO_DIFF=1` keep
-   the 64-bit GeneralBus used by the UVHS flash path. With vUART enabled,
+   the 64-bit GeneralBus used by the UVHS flash path. With vUART or VirtIO enabled,
    these builds also require GeneralBD. A `.uvhs_ip_config` stamp guards
    against reusing stale IP DCPs after changing platform, host interface,
-   `NO_DIFF`, vUART, or DDR parameters. Set `UVHS_EXPORT_IP_FORCE=1` to rebuild.
+   `NO_DIFF`, vUART, VirtIO, or DDR parameters. Set `UVHS_EXPORT_IP_FORCE=1` to rebuild.
 3. Imports or generates the selected DDR DCP and validates its AXI width.
 4. Builds the complete RTL file list and checks the expected top module.
 
@@ -514,7 +517,7 @@ before the UVHS timing worker reads it.
 | `uvhs.mk` | Build and runtime target wiring. |
 | `../tools/update_core_flist.sh` | Shared Vivado/UVHS RTL file-list entry point. GBus adds `uvhs/common`. |
 | `common/` | Owned GBus RTL: GeneralBD bridge, guarded AXI-to-AXIS H2C converter, dual-slot URAM C2H engine, Z16 zero-mask compressor, and host wrapper. |
-| `io/` | Self-contained UVHS IO subsystem (`README.md`, `rtl/`, `host/`, `tb/`): optional NS16550A virtual UART, GBus RPC broker, 1-to-N PTY/socket hub, and unit tests. |
+| `io/` | Self-contained UVHS IO subsystem (`README.md`, `rtl/`, `host/`, `tb/`): optional NS16550A virtual UART, VirtIO-MMIO v2 and coherent DMA, GBus broker, PTY and VirtIO-BLK daemons, and tests. |
 | `runtime/bind_uart.sh` | Binds physical `/dev/ttyUSB0` or multiplexed `uvhs_vuartd` PTYs locally or over SSH. |
 | `../tools/rtl_filelist_lib.sh` | Nested file-list parsing and path resolution. |
 | `../src/tcl/common/{blk_mem_gen_0,AXI_bridge,xdma_ep}.tcl` | Shared Vivado IP/BD generators used by VU19P UVHS IP export and Vivado project creation. `xdma_ep` is XDMA-specific. |

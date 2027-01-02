@@ -230,7 +230,7 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
     } else {
         puts "INFO: skip XiangShan partition constraints for this CPU"
         if {$single_fpga ne "" && $uvhs_use_gbus_host} {
-            # UVHS_NO_FLASH_GBUS leaves only the DiffTest endpoint on this FPGA.
+            # UVHS_NO_FLASH_GBUS omits the Flash endpoint on this FPGA.
             set uvhs_config_path_names [lsearch -all -inline -not -exact \
                 $uvhs_config_path_names core_def/U_UVHS_FLASH_GBUS]
         } else {
@@ -270,10 +270,11 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         set flash_fpga [expr {$uvhs_use_gbus_host ? "none" : $tag}]
     }
     # Keep the MMIO demux and the peripheral bridge on the same FPGA.
-    if {[uvhs::env_or_default UVHS_VUART_ENABLE 0]} {
+    if {[uvhs::env_or_default UVHS_VUART_ENABLE 0] ||
+        [uvhs::env_or_default UVHS_VIRTIO_ENABLE 0]} {
         set io_cell [get_cells -quiet core_def/U_UVHS_IO_SUBSYS]
         if {[llength $io_cell] != 1} {
-            error "expected one UVHS vUART subsystem on $io_fpga"
+            error "expected one UVHS IO subsystem on $io_fpga"
         }
         lappend uvhs_f0_cells [lindex $io_cell 0]
         if {$single_fpga eq ""} {

@@ -1,19 +1,22 @@
 `timescale 1ns/1ps
 
-// UVHS IO GeneralBD CSR Hub.
+// Minimal UVHS Virtual IO GBus CSR Hub.
 //
 // Two integration modes via USE_EXT_GBD:
 //   - USE_EXT_GBD = 0 (XDMA mode): instantiates U2.2 generalBD (U_UVHS_IO_GENERALBD)
 //     attached to U_UVHS_FLASH_GBUS.sysbus_ghbd_{o,i}.
 //   - USE_EXT_GBD = 1 (GBUS mode): attaches directly to U_GBUS_HOST's existing
-//     U_GBUS_GENERALBD passthrough (ext_gbd_*) so DiffTest and IO devices share
-//     instance 0 on the same FPGA with zero extra generalBus/generalBD IP.
+//     U_GBUS_GENERALBD passthrough (ext_gbd_*) so DiffTest and virtual IO share
+//     instance 0 on the same FPGA with zero extra generalBD IP.
 //
 // Address Map (universal across XDMA and GBUS):
-//   0x4000..0x40FF : Virtual UART 0 (vuart0_*)
+//   0x4000..0x40FF : Virtual UART 0 (vuart0_*, when ENABLE_VUART != 0)
 //   0x4F00..0x4F0C : Discovery Window (IO_MAGIC, IO_CAPS, IO_HEARTBEAT, IO_SCRATCH)
+//   0x5000..0x50FF : VirtIO-MMIO v2 CSR proxy (virtio_*, when ENABLE_VIRTIO != 0)
 module uvhs_io_csr_hub #(
-    parameter integer USE_EXT_GBD = 0
+    parameter integer USE_EXT_GBD   = 0,
+    parameter integer ENABLE_VUART  = 1,
+    parameter integer ENABLE_VIRTIO = 0
 ) (
     input  wire         gbus_clk,
     input  wire         gbus_rstn,
@@ -38,11 +41,26 @@ module uvhs_io_csr_hub #(
     output wire         vuart0_rd_en,
     output wire [7:0]   vuart0_rd_addr,
     input  wire [31:0]  vuart0_rdata,
-    input  wire         vuart0_rdata_vld
+    input  wire         vuart0_rdata_vld,
+
+    // VirtIO CSR slave interface (0x5000..0x50FF)
+    output wire         virtio_wr_en,
+    output wire [7:0]   virtio_wr_addr,
+    output wire [31:0]  virtio_wdata,
+    output wire         virtio_rd_en,
+    output wire [7:0]   virtio_rd_addr,
+    input  wire [31:0]  virtio_rdata,
+    input  wire         virtio_rdata_vld
 );
   localparam [31:0] IO_MAGIC_VAL = 32'h5556_494F; // "UVIO"
-  // {reserved=0, vuart_ch_cnt=1, version=1, feat_mask=0x01 (vUART0)}
-  localparam [31:0] IO_CAPS_VAL  = 32'h0001_0101;
+  // {virtio_slots[7:0], vuart_ch_cnt[7:0], version=1, feat_mask[7:0]}
+  // feat_mask: bit0=vUART0, bit2=VirtIO
+  localparam [31:0] IO_CAPS_VAL  = {
+      (ENABLE_VIRTIO != 0) ? 8'd6 : 8'd0,
+      (ENABLE_VUART  != 0) ? 8'd1 : 8'd0,
+      8'd1,
+      5'd0, (ENABLE_VIRTIO != 0) ? 1'b1 : 1'b0, 1'b0, (ENABLE_VUART != 0) ? 1'b1 : 1'b0
+  };
 
   wire        gbd_wr_en;
   wire [15:0] gbd_wr_addr;
@@ -90,9 +108,13 @@ module uvhs_io_csr_hub #(
 
   wire is_scratch_wr = gbd_wr_en && (gbd_wr_addr == 16'h4F0C);
 
-  assign vuart0_wr_en   = gbd_wr_en && (gbd_wr_addr[15:8] == 8'h40);
+  assign vuart0_wr_en   = (ENABLE_VUART  != 0) && gbd_wr_en && (gbd_wr_addr[15:8] == 8'h40);
   assign vuart0_wr_addr = gbd_wr_addr[7:0];
   assign vuart0_wdata   = gbd_wdata;
+
+  assign virtio_wr_en   = (ENABLE_VIRTIO != 0) && gbd_wr_en && (gbd_wr_addr[15:8] == 8'h50);
+  assign virtio_wr_addr = gbd_wr_addr[7:0];
+  assign virtio_wdata   = gbd_wdata;
 
   // 64-entry in-order read serializer guarantees 1-to-1 ordered responses
   // under back-to-back generalBD o_rd_en bursts.
@@ -103,13 +125,20 @@ module uvhs_io_csr_hub #(
   wire [15:0] rdq_head = rdq_addr[rdq_rptr[5:0]];
 
   reg        rd_pending;
+  reg        rd_tgt_virtio; // 0=vuart0, 1=virtio
   reg        vuart0_rd_en_r;
   reg [7:0]  vuart0_rd_addr_r;
+  reg        virtio_rd_en_r;
+  reg [7:0]  virtio_rd_addr_r;
 
   assign vuart0_rd_en   = vuart0_rd_en_r;
   assign vuart0_rd_addr = vuart0_rd_addr_r;
+  assign virtio_rd_en   = virtio_rd_en_r;
+  assign virtio_rd_addr = virtio_rd_addr_r;
 
-  wire head_is_disc = (rdq_head[15:4] == 12'h4F0);
+  wire head_is_disc   = (rdq_head[15:4] == 12'h4F0);
+  wire sel_rsp_vld    = rd_tgt_virtio ? virtio_rdata_vld : vuart0_rdata_vld;
+  wire [31:0] sel_rsp_data = rd_tgt_virtio ? virtio_rdata : vuart0_rdata;
 
   always @(posedge gbus_clk or negedge gbus_rstn) begin
     if (!gbus_rstn) begin
@@ -118,13 +147,17 @@ module uvhs_io_csr_hub #(
       rdq_wptr         <= 7'd0;
       rdq_rptr         <= 7'd0;
       rd_pending       <= 1'b0;
+      rd_tgt_virtio    <= 1'b0;
       vuart0_rd_en_r   <= 1'b0;
       vuart0_rd_addr_r <= 8'd0;
+      virtio_rd_en_r   <= 1'b0;
+      virtio_rd_addr_r <= 8'd0;
       gbd_rdata        <= 32'd0;
       gbd_rdata_vld    <= 1'b0;
     end else begin
       io_heartbeat   <= io_heartbeat + 32'd1;
       vuart0_rd_en_r <= 1'b0;
+      virtio_rd_en_r <= 1'b0;
       gbd_rdata_vld  <= 1'b0;
 
       if (is_scratch_wr) begin
@@ -137,16 +170,22 @@ module uvhs_io_csr_hub #(
       end
 
       if (rd_pending) begin
-        if (vuart0_rdata_vld) begin
-          gbd_rdata     <= vuart0_rdata;
+        if (sel_rsp_vld) begin
+          gbd_rdata     <= sel_rsp_data;
           gbd_rdata_vld <= 1'b1;
           rd_pending    <= 1'b0;
         end
       end else if (!rdq_empty) begin
         rdq_rptr <= rdq_rptr + 7'd1;
-        if (rdq_head[15:8] == 8'h40) begin
+        if ((ENABLE_VUART != 0) && (rdq_head[15:8] == 8'h40)) begin
           vuart0_rd_en_r   <= 1'b1;
           vuart0_rd_addr_r <= rdq_head[7:0];
+          rd_tgt_virtio    <= 1'b0;
+          rd_pending       <= 1'b1;
+        end else if ((ENABLE_VIRTIO != 0) && (rdq_head[15:8] == 8'h50)) begin
+          virtio_rd_en_r   <= 1'b1;
+          virtio_rd_addr_r <= rdq_head[7:0];
+          rd_tgt_virtio    <= 1'b1;
           rd_pending       <= 1'b1;
         end else begin
           gbd_rdata_vld <= 1'b1;

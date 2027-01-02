@@ -376,6 +376,28 @@ if {$fpga_diff_owns_vuart_cdc} {
     }
 }
 
+set fpga_diff_owns_virtio_dma_cdc [expr {
+    [dict size [fpga_diff_match_dict $fpga_diff_io_pool {
+        *core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/u_aw_fifo/*
+        *core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/*u_aw_fifo*
+        *core_def/U_UVHS_IO_SUBSYS_UVin_U_UVHS_GBUS_DMA_BRIDGE/*u_aw_fifo*
+    }]] > 0
+}]
+if {$fpga_diff_owns_virtio_dma_cdc} {
+    foreach fifo_name {u_aw_fifo u_w_fifo u_b_fifo u_ar_fifo u_r_fifo} {
+        foreach {dir dst_name} {
+            {wgray->wgray_rsync1} wgray_rsync1
+            {rgray->rgray_wsync1} rgray_wsync1
+        } {
+            fpga_diff_constrain_gray_bus_skew $fpga_diff_io_pool \
+                "U_UVHS_GBUS_DMA_BRIDGE/${fifo_name} ${dir}" [list \
+                "*core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/${fifo_name}/${dst_name}_reg*" \
+                "*core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/*${fifo_name}*${dst_name}_reg*" \
+                "*core_def/U_UVHS_IO_SUBSYS_UVin_U_UVHS_GBUS_DMA_BRIDGE/*${fifo_name}*${dst_name}_reg*"] 6
+        }
+    }
+}
+
 # The XDMA IP creates a 1 MHz pre-PERST clock on this BUFG_GT. It is an
 # independent primary clock imported with the XDMA DCP, so it is not included
 # in the generated clocks rooted at the board PCIe reference clock above.

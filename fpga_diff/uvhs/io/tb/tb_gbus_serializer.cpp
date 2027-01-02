@@ -135,5 +135,23 @@ int main(int argc, char **argv) {
   assert(got && rsp[4] == direct_220c && "Response 4 (C2H 0x220C) mismatch!");
 
   printf("WRAPPER 3-TARGET SERIALIZER TEST PASSED (exact 5/5 in-order responses)!\n");
+  sim.dut.gbd_addr = 0x5000;
+  sim.dut.gbd_wdata = 0x5A50CAFE;
+  sim.dut.gbd_wen = 1;
+  sim.tick_gbus();
+  sim.dut.gbd_wen = 0;
+  sim.dut.gbd_ren = 1;
+  sim.tick_gbus();
+  sim.dut.gbd_ren = 0;
+  int vio_responses = 0;
+  for (int cyc = 0; cyc < 100; ++cyc) {
+    sim.tick_gbus();
+    if (sim.dut.gbd_rd_vld) {
+      assert(sim.dut.gbd_rdata == 0x5A50CAFE);
+      ++vio_responses;
+    }
+  }
+  assert(vio_responses == 1);
+  printf("[WRAPPER-SER] PASS VirtIO 0x5000 write/read\n");
   return 0;
 }

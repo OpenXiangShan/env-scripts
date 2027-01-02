@@ -9,8 +9,9 @@ set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
-set uvhs_vuart [uvhs::env_or_default UVHS_VUART_ENABLE 0]
-set uvhs_need_generalbd [expr {$uvhs_use_gbus_host || $uvhs_vuart}]
+set uvhs_virtio [uvhs::env_or_default UVHS_VIRTIO_ENABLE 0]
+set uvhs_io_en [expr {[uvhs::env_or_default UVHS_VUART_ENABLE 0] || $uvhs_virtio}]
+set uvhs_need_generalbd [expr {$uvhs_use_gbus_host || $uvhs_io_en}]
 uvhs::source_platform board.tcl
 uvhs::source_platform partition.tcl
 
@@ -135,8 +136,8 @@ foreach {clock_name master_name cell_candidates} {
     }
     create_generated_clock -add -name $clock_name \
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
-    # Multi-FPGA vUART needs a local SoC clock at the peripheral bridge.
-    if {$uvhs_vuart && $uvhs_platform eq "VU19P" && [uvhs::single_fpga] eq "" &&
+    # Multi-FPGA virtual IO needs a local SoC clock at the peripheral bridge.
+    if {$uvhs_io_en && $uvhs_platform eq "VU19P" && [uvhs::single_fpga] eq "" &&
         $clock_name eq "SOC_GATED_CLK"} {
         config_clock -localize [get_clocks $clock_name]
     }
@@ -224,14 +225,19 @@ if {$uvhs_need_generalbd || $uvhs_platform eq "VP1902"} {
     }
     if {$uvhs_use_gbus_host} {
         lappend gbus_payload_buses {*}$gbus_host_buses
-    } elseif {$uvhs_vuart} {
+    } elseif {$uvhs_io_en} {
         # Only XDMA and NO_DIFF instantiate a local GeneralBD.
         set gbd_cell [get_cells -quiet {core_def/U_UVHS_IO_SUBSYS/U_UVHS_IO_CSR/*U_UVHS_IO_GENERALBD}]
         if {[llength $gbd_cell] != 1} {
-            error "expected one local vUART GeneralBD, got $gbd_cell"
+            error "expected one local IO GeneralBD, got $gbd_cell"
         }
         set gbd_cell [lindex $gbd_cell 0]
         lappend gbus_payload_buses $gbd_cell/gbd_sysbus_i $gbd_cell/gbd_sysbus_o
+    }
+    if {$uvhs_virtio} {
+        lappend gbus_payload_buses \
+            core_def/U_UVHS_IO_SUBSYS/U_UVHS_VIRTIO_GBUS/sysbus_ghbd_i \
+            core_def/U_UVHS_IO_SUBSYS/U_UVHS_VIRTIO_GBUS/sysbus_ghbd_o
     }
     foreach gbus_payload_bus $gbus_payload_buses {
         if {$fpga_diff_flash_fpga eq "none" && [string match core_def/U_UVHS_FLASH_GBUS/* $gbus_payload_bus]} {
@@ -263,7 +269,7 @@ if {$uvhs_need_generalbd || $uvhs_platform eq "VP1902"} {
         puts "WARNING: no linked GBus protected-IP sysbus payload pins before infer_clock"
     }
 }
-set strict_gbd [expr {$uvhs_vuart || $fpga_diff_flash_fpga eq "none"}]
+set strict_gbd [expr {$uvhs_io_en || $fpga_diff_flash_fpga eq "none"}]
 uvhs_run_clock_step infer_clock $uvhs_need_generalbd $has_gbus_host_payload_pins $strict_gbd
 report_clock -inferred
 fpga_diff_set_async_clock_groups

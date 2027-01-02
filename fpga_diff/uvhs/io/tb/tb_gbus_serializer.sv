@@ -82,7 +82,7 @@ endmodule
 
 // Wrapper-level Verilator testbench exercising uvhs_gbus_host_wrapper's 3-target
 // read serializer across HostConfigBar CDC (0x1000..0x103c), C2H DMA (0x2200..0x2254),
-// and uvhs_io_csr_hub + uvhs_vuart_16550 (0x4000..0x4FFF).
+// and the IO hub (vUART at 0x4000, mock VirtIO CSR at 0x5000).
 module tb_gbus_serializer (
     input  wire        sys_clk,
     input  wire        sys_rstn,
@@ -211,8 +211,18 @@ module tb_gbus_serializer (
   wire [7:0]  vuart0_wr_addr, vuart0_rd_addr;
   wire [31:0] vuart0_wdata, vuart0_rdata;
 
+  // Loop back one CSR to exercise both directions of the wrapper decode.
+  wire        vio_wr_en, vio_rd_en;
+  wire [7:0]  vio_wr_addr, vio_rd_addr;
+  wire [31:0] vio_wdata;
+  reg  [31:0] vio_data;
+  always @(posedge gbus_clk) begin
+    if (vio_wr_en && vio_wr_addr == 0) vio_data <= vio_wdata;
+  end
+
   uvhs_io_csr_hub #(
-      .USE_EXT_GBD (1)
+      .USE_EXT_GBD   (1),
+      .ENABLE_VIRTIO (1)
   ) u_hub (
       .gbus_clk         (gbus_clk),
       .gbus_rstn        (gbus_rstn),
@@ -231,7 +241,14 @@ module tb_gbus_serializer (
       .vuart0_rd_en     (vuart0_rd_en),
       .vuart0_rd_addr   (vuart0_rd_addr),
       .vuart0_rdata     (vuart0_rdata),
-      .vuart0_rdata_vld (vuart0_rdata_vld)
+      .vuart0_rdata_vld (vuart0_rdata_vld),
+      .virtio_wr_en     (vio_wr_en),
+      .virtio_wr_addr   (vio_wr_addr),
+      .virtio_wdata     (vio_wdata),
+      .virtio_rd_en     (vio_rd_en),
+      .virtio_rd_addr   (vio_rd_addr),
+      .virtio_rdata     (vio_rd_addr == 0 ? vio_data : 32'd0),
+      .virtio_rdata_vld (vio_rd_en)
   );
 
   uvhs_vuart_16550 #(

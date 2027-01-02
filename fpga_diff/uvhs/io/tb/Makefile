@@ -42,7 +42,7 @@ GBUS_FLAGS := \
 	-I$(RTL_DIR) -I$(RTL_DIR)/vuart -I$(COMMON_DIR) -I$(SRC_RTL_COMMON)
 
 SER_FLAGS := --cc --exe --build -j 0 --top-module tb_gbus_serializer \
-	$(GBUS_FLAGS) -DUVHS_VUART_ENABLE --Mdir $(SER_OBJ_DIR)
+	$(GBUS_FLAGS) -DUVHS_VUART_ENABLE -DUVHS_VIRTIO_ENABLE --Mdir $(SER_OBJ_DIR)
 
 .PHONY: all run test lint clean
 

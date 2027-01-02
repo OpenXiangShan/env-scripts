@@ -82,8 +82,9 @@ set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
-set uvhs_vuart [uvhs::env_or_default UVHS_VUART_ENABLE 0]
-set uvhs_need_generalbd [expr {$uvhs_use_gbus_host || $uvhs_vuart}]
+set uvhs_virtio [uvhs::env_or_default UVHS_VIRTIO_ENABLE 0]
+set uvhs_io_en [expr {[uvhs::env_or_default UVHS_VUART_ENABLE 0] || $uvhs_virtio}]
+set uvhs_need_generalbd [expr {$uvhs_use_gbus_host || $uvhs_io_en}]
 uvhs::source_platform board.tcl
 
 set_parallel_option -max_threads [uvhs::env_int UVHS_FRONTEND_MAX_THREADS 4 1 32] \
@@ -105,10 +106,13 @@ set_option global.log.label MEMORY
 set_option syn.checkMultiDriver false
 set_option syn.multipleDriverConflict WOR
 set_option syn.engine uvsyn
-if {[uvhs::single_fpga] ne "" || $uvhs_vuart} {
+if {[uvhs::single_fpga] ne "" || $uvhs_io_en} {
     set uvhs_never_inline_modules {xilnx_crg}
-    if {$uvhs_vuart} {
+    if {$uvhs_io_en} {
         lappend uvhs_never_inline_modules uvhs_io_subsys uvhs_io_csr_hub
+    }
+    if {$uvhs_virtio} {
+        lappend uvhs_never_inline_modules uvhs_gbus_dma_bridge
     }
     set_option syn.inline.neverModules $uvhs_never_inline_modules
 }

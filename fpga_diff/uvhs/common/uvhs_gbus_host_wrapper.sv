@@ -3,6 +3,12 @@
 `include "DifftestMacros.svh"
 `endif
 
+`ifdef UVHS_VUART_ENABLE
+`define UVHS_GBUS_EXT_GBD
+`elsif UVHS_VIRTIO_ENABLE
+`define UVHS_GBUS_EXT_GBD
+`endif
+
 // GBus DiffTest host wrapper (dual-slot URAM C2H + AXI3-to-AXIS H2C).
 //
 // Instantiated by core_def when DIFFTEST_HOST_GBUS is defined; XDMA and GBus
@@ -39,8 +45,8 @@ module uvhs_gbus_host_wrapper (
     output wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_from_host_axis_tkeep,
     output wire        difftest_from_host_axis_tlast,
 
-`ifdef UVHS_VUART_ENABLE
-    // Optional passthrough for 0x4000..0x4FFF sharing U_GBUS_GENERALBD (instance 0).
+`ifdef UVHS_GBUS_EXT_GBD
+    // Shared GeneralBD: discovery/vUART at 0x4xxx and optional VirtIO at 0x5xxx.
     output wire        ext_gbd_wr_en,
     output wire [15:0] ext_gbd_wr_addr,
     output wire [31:0] ext_gbd_wdata,
@@ -125,13 +131,17 @@ module uvhs_gbus_host_wrapper (
       (gbus_cfg_local_wr_addr[1:0] == 2'b00) &&
       (gbus_cfg_local_wr_addr <= 16'h003c);
 
-`ifdef UVHS_VUART_ENABLE
-  assign ext_gbd_wr_en   = gbus_cfg_wr_en && (gbus_cfg_wr_addr[15:12] == 4'h4);
+`ifdef UVHS_GBUS_EXT_GBD
+  assign ext_gbd_wr_en   = gbus_cfg_wr_en && (gbus_cfg_wr_addr[15:12] == 4'h4
+`ifdef UVHS_VIRTIO_ENABLE
+                                           || gbus_cfg_wr_addr[15:12] == 4'h5
+`endif
+                                           );
   assign ext_gbd_wr_addr = gbus_cfg_wr_addr;
   assign ext_gbd_wdata   = gbus_cfg_wdata;
 
   // Strict 64-entry in-order read serializer across HostConfigBar (CDC), C2H,
-  // and vUART0 so concurrent fpga-gbus-relay + uvhs_vuartd reads never reorder.
+  // and virtual IO so concurrent host clients never reorder responses.
   localparam [1:0] RD_TGT_AXIL = 2'd0;
   localparam [1:0] RD_TGT_C2H  = 2'd1;
   localparam [1:0] RD_TGT_EXT  = 2'd2;
@@ -201,7 +211,11 @@ module uvhs_gbus_host_wrapper (
         gbd_rdq_rptr           <= gbd_rdq_rptr + 7'd1;
         gbd_rd_addr_r          <= gbd_rdq_head;
         gbus_cfg_local_rd_addr <= gbd_rdq_local_head;
-        if (gbd_rdq_head[15:12] == 4'h4) begin
+        if (gbd_rdq_head[15:12] == 4'h4
+`ifdef UVHS_VIRTIO_ENABLE
+            || gbd_rdq_head[15:12] == 4'h5
+`endif
+           ) begin
           ext_gbd_rd_en_r      <= 1'b1;
           gbd_rd_tgt           <= RD_TGT_EXT;
           gbd_rd_pending       <= 1'b1;
@@ -307,7 +321,7 @@ module uvhs_gbus_host_wrapper (
   );
   assign gbus_axilite_awprot = 3'b0;
   assign gbus_axilite_arprot = 3'b0;
-`ifndef UVHS_VUART_ENABLE
+`ifndef UVHS_GBUS_EXT_GBD
   assign gbus_cfg_rdata     = gbus_axil_cfg_rdata_vld ? gbus_axil_cfg_rdata : gbus_c2h_cfg_rdata;
   assign gbus_cfg_rdata_vld = gbus_axil_cfg_rdata_vld | gbus_c2h_cfg_rdata_vld;
 `endif
@@ -390,3 +404,7 @@ module uvhs_gbus_host_wrapper (
       .m_axi_arprot  ()
   );
 endmodule
+
+`ifdef UVHS_GBUS_EXT_GBD
+`undef UVHS_GBUS_EXT_GBD
+`endif

@@ -27,6 +27,8 @@ hostif=${DIFFTEST_HOSTIF:-XDMA}
 no_diff=${NO_DIFF:-0}
 vuart_en=${UVHS_VUART_ENABLE:-0}
 [[ $vuart_en =~ ^[01]$ ]] || { echo "ERROR: UVHS_VUART_ENABLE must be 0 or 1" >&2; exit 64; }
+virtio_en=${UVHS_VIRTIO_ENABLE:-0}
+[[ $virtio_en =~ ^[01]$ ]] || { echo "ERROR: UVHS_VIRTIO_ENABLE must be 0 or 1" >&2; exit 64; }
 case "$platform" in
   VU19P) platform_slug=vu19p ;;
   VP1902) platform_slug=vp1902 ;;
@@ -70,6 +72,12 @@ elif [[ $no_diff == 0 && $hostif == XDMA ]]; then
   xdma_axilite_master_scale=${XDMA_AXILITE_MASTER_SCALE:-Kilobytes}
   xdma_axilite_master_size=${XDMA_AXILITE_MASTER_SIZE:-512}
   xdma_config="${xdma_link_width}:${xdma_enable_pf0_bar1}:${xdma_axilite_master_scale}:${xdma_axilite_master_size}"
+fi
+
+# Flash and VirtIO instantiate the same GeneralBus IP; DMA has no width converter.
+if [[ $virtio_en == 1 && $flash_axi_width != "$ddr_width" ]]; then
+  echo "ERROR: VirtIO requires matching GeneralBus ($flash_axi_width) and CPU AXI ($ddr_width) widths" >&2
+  exit 1
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -205,6 +213,9 @@ expected_stamp=$(printf 'platform=%s\nhostif=%s\nno_diff=%s\nxdma_config=%s\nfla
 if [[ $vuart_en == 1 ]]; then
   expected_stamp+=$'\nvuart=1'
 fi
+if [[ $virtio_en == 1 ]]; then
+  expected_stamp+=$'\nvirtio=1'
+fi
 if [[ $check_only == 1 && $force == 1 ]]; then
   exit 0
 elif [[ $force == 1 ]]; then
@@ -261,7 +272,7 @@ if [[ $no_diff == 1 ]]; then
         "$work_dir/rtl/stubs/gbus_axilite_cdc.v"
 fi
 generate_generalbus "$flash_axi_width"
-if [[ $use_gbus_host == 1 || $vuart_en == 1 ]]; then
+if [[ $use_gbus_host == 1 || $vuart_en == 1 || $virtio_en == 1 ]]; then
   prepare_generalbd
 fi
 flash_last_bit=$((flash_axi_width - 1))

@@ -111,6 +111,8 @@ generate_uvhs_filelist() {
     rtl_flist_fail "DIFFTEST_HOSTIF must be XDMA or GBUS: $hostif"
   local vuart_en=${UVHS_VUART_ENABLE:-0}
   [[ $vuart_en =~ ^[01]$ ]] || rtl_flist_fail "UVHS_VUART_ENABLE must be 0 or 1"
+  local virtio_en=${UVHS_VIRTIO_ENABLE:-0}
+  [[ $virtio_en =~ ^[01]$ ]] || rtl_flist_fail "UVHS_VIRTIO_ENABLE must be 0 or 1"
   local single_fpga=${UVHS_SINGLE_FPGA:-}
   local platform=${UVHS_PLATFORM:-VU19P}
   [[ $platform == VU19P || $platform == VP1902 ]] ||
@@ -165,6 +167,9 @@ generate_uvhs_filelist() {
     if [[ $vuart_en == 1 ]]; then
       printf '+define+UVHS_VUART_ENABLE\n'
     fi
+    if [[ $virtio_en == 1 ]]; then
+      printf '+define+UVHS_VIRTIO_ENABLE\n'
+    fi
     tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu" "$core_rtl_dir/FpgaTop.sv"
     printf '+define+DDR4_16G_X8\n+define+DQ64\n+define+DDR4_2400\n'
     printf '+define+DQ=64\n+define+MICRON_DDR\n+define+DDR4_16Gbx8\n'
@@ -179,11 +184,18 @@ generate_uvhs_filelist() {
       printf '+incdir+%s/uvhs/common\n' "$fpga_diff_dir"
     fi
 
+    local io_rtl=$fpga_diff_dir/uvhs/io/rtl
+    if [[ $vuart_en == 1 || $virtio_en == 1 ]]; then
+      printf '+incdir+%s\n' "$io_rtl"
+      printf '%s\n' "$io_rtl"/{uvhs_io_subsys,uvhs_peri_demux,uvhs_io_csr_hub}.sv
+    fi
     if [[ $vuart_en == 1 ]]; then
-      local io_rtl=$fpga_diff_dir/uvhs/io/rtl
-      printf '+incdir+%s\n' "$io_rtl" "$io_rtl/vuart"
-      printf '%s\n' "$io_rtl"/{uvhs_io_subsys,uvhs_peri_demux,uvhs_io_csr_hub}.sv \
-        "$io_rtl"/vuart/{uvhs_vuart_16550,uvhs_vuart_afifo}.sv
+      printf '+incdir+%s\n' "$io_rtl/vuart"
+      printf '%s\n' "$io_rtl"/vuart/{uvhs_vuart_16550,uvhs_vuart_afifo}.sv
+    fi
+    if [[ $virtio_en == 1 ]]; then
+      printf '+incdir+%s\n' "$io_rtl/virtio"
+      printf '%s\n' "$io_rtl"/virtio/{uvhs_async_fifo,uvhs_virtio_mmio_gbus,uvhs_gbus_dma_bridge}.sv
     fi
 
     # Explicit common RTL list (never sweeps untracked/experimental files)
@@ -233,8 +245,14 @@ generate_uvhs_filelist() {
       uvhs_generalbd_axilite_bridge
     )
   fi
+  if [[ $vuart_en == 1 || $virtio_en == 1 ]]; then
+    required_modules+=(uvhs_io_subsys uvhs_peri_demux uvhs_io_csr_hub)
+  fi
   if [[ $vuart_en == 1 ]]; then
-    required_modules+=(uvhs_io_subsys uvhs_peri_demux uvhs_io_csr_hub uvhs_vuart_16550 uvhs_vuart_afifo)
+    required_modules+=(uvhs_vuart_16550 uvhs_vuart_afifo)
+  fi
+  if [[ $virtio_en == 1 ]]; then
+    required_modules+=(uvhs_async_fifo uvhs_virtio_mmio_gbus uvhs_gbus_dma_bridge)
   fi
   for module_name in "${required_modules[@]}"; do
     found=0
