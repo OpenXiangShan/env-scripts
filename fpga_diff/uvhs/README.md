@@ -480,3 +480,4 @@ before the UVHS timing worker reads it.
 | `runtime/runtime_server.tcl` | Download, reset, DDR, flash, capture, and command service. |
 | `runtime/runtime_session.sh` | Process lifecycle and atomic command/result transport. |
 | `runtime/trigger.ini` | KMH rising-edge host trigger condition. |
+| `rapidwright/` | Opt-in RapidWright OOC core reuse, cross-SLR relocation, probe-aware shell PnR, and `fast_sign_off=0` signoff flow (see [rapidwright/README.md](rapidwright/README.md)). |

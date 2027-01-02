@@ -263,6 +263,12 @@ if {![file isfile $shell_helper]} {
     error "UVHS shell compatibility helper not found: $shell_helper"
 }
 exec bash $shell_helper patch-pnr hw.dat/Compile/PnR
+if {[uvhs::env_or_default UVHS_PNR_GEN_ONLY 0] eq "1"} {
+    save_checkpoint UV_INCR_SO_DB -stage
+    puts "INFO: saved UV_INCR_SO_DB for external PnR / RapidWright reuse signoff"
+    puts "UVHS_PNR_GEN_SUCCESS"
+    exit
+}
 compile_fpga -parallel_option fpga -runOnly -explore
 
 report_path -max_path 100
