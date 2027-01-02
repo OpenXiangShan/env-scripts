@@ -11,6 +11,7 @@ fpga_*/
 vivado/tcl/cpu_files.tcl
 uvhs/io/tb/obj_dir/
 uvhs/io/tb/obj_dir_ser/
+uvhs/io/tb/obj_dir_virtio/
 uvhs/io/host/build/
 uvhs/io/host/tests/__pycache__/
 !uvhs/io/host/tests/
