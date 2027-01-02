@@ -82,6 +82,8 @@ set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
+lassign [uvhs::validate_async_soc_env $uvhs_cfg] \
+    fpga_diff_async_soc fpga_diff_cpu_clk_period fpga_diff_tmclk_ratio
 uvhs::source_platform board.tcl
 
 set_parallel_option -max_threads [uvhs::env_int UVHS_FRONTEND_MAX_THREADS 4 1 32] \
@@ -177,12 +179,10 @@ uvhs::start_frontend_shell_compat
 synthesize_design -parallel_option frontend
 save_working_space
 uvhs::register_runtime_memory hw.dat $ddr_inst_path
+uvhs::write_clock_stamps frontend $fpga_diff_async_soc $fpga_diff_cpu_clk_period $fpga_diff_tmclk_ratio
 if {$uvhs_use_gbus_host} {
-    set fpga_diff_gbus_clk_file [file join hw.dat fpga_diff_gbus_host_clk_hz]
-    set fpga_diff_gbus_clk_fp [open $fpga_diff_gbus_clk_file w]
-    puts $fpga_diff_gbus_clk_fp $uvhs::gbus_host_clk_hz
-    close $fpga_diff_gbus_clk_fp
-    puts "INFO: recorded frontend GBUS_HOST_CLK=$uvhs::gbus_host_clk_hz Hz in $fpga_diff_gbus_clk_file"
+    uvhs::write_stamp [file join hw.dat fpga_diff_gbus_host_clk_hz] \
+        "frontend GBUS_HOST_CLK Hz" $uvhs::gbus_host_clk_hz
 }
 puts "UVHS_FRONTEND_SUCCESS"
 exit

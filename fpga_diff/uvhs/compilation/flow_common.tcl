@@ -31,9 +31,89 @@ namespace eval uvhs {
     }
 
     proc env_bool {name default} {
-        set value [env_or_default $name $default]
+        return [validate_flag $name [env_or_default $name $default]]
+    }
+
+    proc validate_flag {name value} {
         if {$value ni {0 1}} { error "$name must be 0 or 1, got '$value'" }
         return $value
+    }
+
+    proc validate_int_range {name value {min 1} {max 2147483647}} {
+        if {![regexp {^(0|[1-9][0-9]*)$} $value] || $value < $min || $value > $max} {
+            error "$name must be an integer in \[$min, $max\], got '$value'"
+        }
+        return [expr {$value + 0}]
+    }
+
+    proc validate_positive_double {name value} {
+        if {![string is double -strict $value] || !($value > 0.0 && $value < 1e9)} {
+            error "$name must be a positive number, got '$value'"
+        }
+        return [format "%.15g" [expr {double($value)}]]
+    }
+
+    proc write_stamp {path label value} {
+        set fp [open $path w]
+        puts $fp $value
+        close $fp
+        puts "INFO: recorded $label=$value in $path"
+    }
+
+    proc clock_setting {backend name validator stamp default} {
+        if {!$backend} { return [$validator $name [env_or_default $name $default]] }
+
+        set path [file join hw.dat $stamp]
+        if {[file isfile $path]} {
+            set fp [open $path r]
+            set raw [string trim [read $fp]]
+            close $fp
+            set value [$validator "frontend $name" $raw]
+        } elseif {$default ne ""} {
+            set value [$validator $name $default]
+            puts "INFO: frontend metadata stamp missing ($path); defaulting $name=$value"
+        } else {
+            error "frontend metadata stamp missing: $path; rerun uvhs_frontend"
+        }
+        set explicit [env_or_default $name ""]
+        if {$explicit ne "" && [$validator $name $explicit] ne $value} {
+            error "backend $name=$explicit does not match frontend value $value ($path); rerun uvhs_frontend"
+        }
+        return $value
+    }
+
+    proc validate_async_soc_env {cfg {backend 0}} {
+        set has_new_meta [expr {[file isfile hw.dat/fpga_diff_cpu_clk_period] ||
+                                [file isfile hw.dat/fpga_diff_tmclk_ratio]}]
+        set async [clock_setting $backend UVHS_ASYNC_SOC validate_flag fpga_diff_async_soc \
+            [expr {$backend && $has_new_meta ? "" : 0}]]
+        if {$async && ([dict get $cfg platform] ne "VU19P" || [dict get $cfg no_diff] ||
+                       [dict get $cfg hostif] ne "XDMA")} {
+            error "UVHS_ASYNC_SOC=1 requires UVHS_PLATFORM=VU19P, DIFFTEST_HOSTIF=XDMA, and NO_DIFF=0"
+        }
+        # Only legacy synchronous databases may omit the period and ratio.
+        set period [clock_setting $backend UVHS_CPU_CLK_PERIOD validate_positive_double \
+            fpga_diff_cpu_clk_period [expr {$backend && $async ? "" : ($async ? 20 : 40)}]]
+        set ratio [clock_setting $backend UVHS_TMCLK_CPU_RATIO validate_int_range \
+            fpga_diff_tmclk_ratio [expr {$backend && $async ? "" : 50}]]
+        return [list $async $period $ratio]
+    }
+
+    proc write_clock_stamps {stage async period ratio} {
+        write_stamp hw.dat/fpga_diff_async_soc "$stage UVHS_ASYNC_SOC" $async
+        write_stamp hw.dat/fpga_diff_cpu_clk_period "$stage UVHS_CPU_CLK_PERIOD" $period
+        write_stamp hw.dat/fpga_diff_tmclk_ratio "$stage UVHS_TMCLK_CPU_RATIO" $ratio
+    }
+
+    proc direct_child_cells {prefix {pattern *} {extra_args {}}} {
+        set cells {}
+        foreach cand [get_cells -quiet "${prefix}${pattern}" {*}$extra_args] {
+            set rel [string range $cand [string length $prefix] end]
+            if {$rel ne "" && [string first / $rel] == -1} {
+                lappend cells $cand
+            }
+        }
+        return [lsort -unique $cells]
     }
 
     proc platform_slug {{platform ""}} {

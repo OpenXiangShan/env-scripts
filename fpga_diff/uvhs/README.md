@@ -15,6 +15,37 @@ as `core_def/U_GBUS_HOST` on `b0.f2` on VU19P (single-FPGA VP1902 defaults to
 See [GBUS.md](GBUS.md) for the GBus architecture, build/run commands, register
 map, and troubleshooting.
 
+## Optional Async-SoC Mode (VU19P)
+
+`UVHS_ASYNC_SOC=1` requires VU19P, XDMA, and `NO_DIFF=0`. It separates the
+core/DiffTest domain (`clk5_p`, default `UVHS_CPU_CLK_PERIOD=20` ns / 50 MHz
+on `b0.f2`) from SoC/LLC/DDR/peripherals (`llc_clk_p`, 10 MHz on `b0.f0`).
+`FpgaTop` exposes `soc_async_clk_{in,out,en}` and `soc_async_rstn_out`;
+`difftest` emits `DifftestAsyncRstSync`, `DifftestClkEnCDC`, and
+`DifftestRtcClkEnCDC` inline.
+
+- `update_core_flist.sh` checks `soc_async_clk_in` on `FpgaTop` (including
+  `RTL_INCLUDE`) and emits `+define+DIFFTEST_RTC_CLK_RATIO=<UVHS_TMCLK_CPU_RATIO>`.
+- `vivado_pre_opt.tcl` infers CHI `AsyncQueue` Gray width from the first linked
+  `txreq_flit` queue (4 bits on KMH V2, 5 on V3) and checks both pointer
+  directions across all CHI queues and tiles.
+- `platforms/vu19p/partition.tcl` keeps `u_difftest_ctrl`, `difftest_cfg`,
+  `difftest_commandCDC`/`difftest_statusCDC`, `difftest_memResetSync`,
+  `difftest_cfgResetActive`, `difftest_memCtrl/h2c`, CHI async bridges, and
+  optional V3 MSI/TEE-MSI/reset syncs on `b0.f2`, while placing non-H2C
+  `difftest_memCtrl`, `inter_llc_rstn_sync`, `nocMisc`, and DDR on `b0.f0`.
+- `make uvhs UVHS_ASYNC_SOC=1` skips RapidWright auto-reuse and rejects
+  `UVHS_RAPIDWRIGHT=on`. The standard UVHS flow uses `xs_xsv_balance_5iter`
+  on `b0.f2` for full PnR and `balanced` for `UVHS_PNR_GEN_ONLY=1` when
+  `UVHS_PNR_STRATEGY=auto`. Explicit strategies take precedence.
+- In both paths, `backend_run.tcl` records mode, CPU period, and TMCLK ratio in
+  `hw.dat` and registers `vivado_post_route.tcl`. Missing or empty required
+  reports fail signoff, as does missing `ASYNC_REG` coverage on FPGAs with
+  `U_CPU_TOP` registers (empty F1 exempt). Bus-skew and reset recovery/removal
+  violations are report-only.
+- `runtime_server.tcl` enforces `f_tmclk * ratio >= f_cpu` during cold init and
+  two-stage monotonic UHD ILA throttling/restore. Default synchronous VU19P and
+  VP1902 runtimes are unchanged.
 
 ## RTL Input
 
@@ -79,7 +110,7 @@ set `UVHS_PNR_MAX_THREADS=4 UVHS_PNR_BIT_THREADS=0 UVHS_PNR_STRATEGY=balanced UV
 | `UVHS_FRONTEND_MAX_THREADS` / `UVHS_FRONTEND_MAX_PROCESSES` | `4` / `16` | Frontend only (1–32 threads, 1–64 processes); runtime stays at 16 threads. |
 | `UVHS_PNR_MAX_THREADS` / `UVHS_PNR_MAX_PROCESSES` | `8` / `8` | PnR limits (1–32 threads, 1–64 processes). |
 | `UVHS_PNR_BIT_THREADS` | `8` | Temporarily raise threads for image writing only; 0 keeps the vendor cap of 2. |
-| `UVHS_PNR_STRATEGY` | `auto` | Select `light` per slot only below 25% LUT/REG, 35% BRAM/URAM and 15% LUT6 in `phys_resource.rpt`. Missing data uses `balanced`. Also accepts either alias or a vendor strategy name. |
+| `UVHS_PNR_STRATEGY` | `auto` | For synchronous PnR, select `light` per slot only below 25% LUT/REG, 35% BRAM/URAM and 15% LUT6 in `phys_resource.rpt`. Missing data uses `balanced`. Also accepts either alias or a vendor strategy name. |
 | `UVHS_PNR_EXPLORE` / `UVHS_PNR_FPGAS` | `1` / all | Enable exploration; optionally restrict PnR to space-separated slots such as `b0.f2`. |
 | `UVHS_PNR_DUMP_PRE_WR_BIT` / `UVHS_PNR_SKIP_UTIL` | `0` / `0` | Request a final checkpoint and route report, or skip the final packthru utilization report. |
 
@@ -182,7 +213,8 @@ also stays with the CPU-side path, while the 65-bit `syscnt` time bus and the
 DiffTest clock-enable signal use explicit direct F2-to-F0 routes. This avoids
 per-bit TDM skew on the time value. The remaining logic is partitioned
 automatically. XiangShan uses these path constraints together with high
-partition effort and the `uv_placer_balance_slrs` PnR strategy.
+partition effort. The `balanced` strategy selects `uv_placer_balance_slrs`;
+see [Compile and PnR defaults](#compile-and-pnr-defaults) for `auto`.
 
 UVHS drives the AXI UART16550 from `clk6_p` at a fixed 50 MHz. The CPU/SoC
 `clk5_p` frequency comes from the system sign-off result committed in the
@@ -194,11 +226,12 @@ drives `gbus_host_clk` directly from a dedicated 100 MHz `clk7_p` without
 `gbus_clk_wiz`, and DDR uses the on-board NoC DDRMC.) The fixed UART
 clock matches the 50 MHz clock declared by the XiangShan FPGA device tree.
 
-`clk8_p` is then derived at a fixed 50:1 CPU-to-TMCLK
-ratio, so a 14 MHz CPU clock uses approximately 280 kHz TMCLK. The optional
-`UVHS_TMCLK_CPU_RATIO` environment variable is retained only for controlled
-clock-sweep experiments. Update the Linux device-tree `timebase-frequency` to
-the derived TMCLK value before treating Linux timestamps as wall-clock time.
+`clk8_p` defaults to a 50:1 CPU-to-TMCLK ratio, so a 14 MHz CPU clock uses
+approximately 280 kHz TMCLK. Synchronous builds allow `UVHS_TMCLK_CPU_RATIO`
+overrides for clock sweeps. In async-SoC mode, the runtime ratio must match
+what the build recorded in `hw.dat`. Update the Linux device-tree
+`timebase-frequency` to the derived TMCLK value before treating Linux
+timestamps as wall-clock time.
 The DDR reference `clk7_p` and the DDR IP user clock are not runtime PLL
 outputs and remain fixed by the selected DDR DCP.
 
@@ -512,7 +545,8 @@ before the UVHS timing worker reads it.
 | `compilation/export_vivado_ip.tcl` | Runs platform-selected XCI/BD/RTL exports inside Vivado. |
 | `compilation/prepare_ip.sh` | Config-stamp guard, Vivado IP orchestration, and shared GeneralBus/GeneralBD helpers. |
 | `compilation/timing.tcl` | External clock and asynchronous-group constraints. |
-| `compilation/vivado_pre_opt.tcl` | XDMA refclock and CDC constraints. |
+| `compilation/vivado_pre_opt.tcl` | XDMA refclock and CDC constraints (including shallow-scoped async-SoC bus-skew/ASYNC_REG constraints). |
+| `compilation/vivado_post_route.tcl` | Checks report presence and DUT `ASYNC_REG` coverage; bus skew and reset recovery/removal are report-only. |
 | `compilation/probe_ila.tcl` | Minimal host-trigger UHD probe profile. |
 | `compilation/probe_kmh.tcl` | KMH debug UHD probe profile. |
 | `compilation/shell_compat.sh` | Generated launcher, worker-makefile, and signoff-constraint compatibility; also serves as the `.uvhs-compat-bin/make` wrapper symlink. |

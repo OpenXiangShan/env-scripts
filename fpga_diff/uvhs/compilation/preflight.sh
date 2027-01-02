@@ -40,6 +40,18 @@ esac
 if [[ $platform == VP1902 && $no_diff == 0 && $hostif == XDMA ]]; then
   die 'VP1902 does not support XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1'
 fi
+async_soc=${UVHS_ASYNC_SOC-0}
+tmclk_ratio=${UVHS_TMCLK_CPU_RATIO-50}
+[[ $async_soc == 0 || $async_soc == 1 ]] || die "UVHS_ASYNC_SOC must be 0 or 1: $async_soc"
+if ! [[ $tmclk_ratio =~ ^[1-9][0-9]{0,9}$ ]] || (( 10#$tmclk_ratio > 2147483647 )); then
+  die "UVHS_TMCLK_CPU_RATIO must be an integer in [1, 2147483647], got $tmclk_ratio"
+fi
+if [[ $async_soc == 1 && ( $platform != VU19P || $hostif != XDMA || $no_diff == 1 ) ]]; then
+  die 'UVHS_ASYNC_SOC=1 requires UVHS_PLATFORM=VU19P, DIFFTEST_HOSTIF=XDMA, and NO_DIFF=0'
+fi
+if [[ $async_soc == 1 && ${UVHS_RAPIDWRIGHT-auto} == on ]]; then
+  die 'UVHS_ASYNC_SOC=1 does not support UVHS_RAPIDWRIGHT=on; use UVHS_RAPIDWRIGHT=off or auto'
+fi
 [[ ${UVHS_SHELL_BIN-$shell_bin} == "$shell_bin" ]] || die "UVHS_SHELL_BIN must be $shell_bin for $platform"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

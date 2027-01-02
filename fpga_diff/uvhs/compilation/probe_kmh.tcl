@@ -26,6 +26,8 @@ fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4.ddr4ip_dut_axi_rready \
 fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4.ddr4ip_dut_axi_rresp \
 fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4.ddr4ip_dut_axi_rvalid \
 fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4.ddr4ip_dut_axi_rid \
+}
+probe_net -clock {fpga_top_debug.core_def.difftest_ref_clk} -add { \
 fpga_top_debug.core_def.io_host_ila_trigger \
 }
 probe_net -clock {fpga_top_debug.core_def.inter_soc_clk} -add { \
@@ -1229,7 +1231,7 @@ fpga_top_debug.core_def.U_CPU_TOP.cpu.core_with_l2.l2top.auto_inner_xbar_in_0_e_
 fpga_top_debug.core_def.U_CPU_TOP.cpu.core_with_l2.l2top.auto_inner_xbar_in_0_e_bits_sink \
 }
 trigger_net -add -group test0 \
--clock fpga_top_debug.core_def.ref_clk_i \
+-clock fpga_top_debug.core_def.difftest_ref_clk \
 -signal { \
 fpga_top_debug.core_def.io_host_ila_trigger \
 }

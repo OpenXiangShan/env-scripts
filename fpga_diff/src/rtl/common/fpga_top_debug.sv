@@ -32,6 +32,12 @@ module fpga_top_debug (
    input                 clk7_n,
    input                 clk6_n,
    input                 clk5_n,
+`ifdef UVHS
+`ifdef UVHS_ASYNC_SOC
+   input                 llc_clk_p, // UVHS asynchronous SoC/LLC clock
+   input                 llc_clk_n,
+`endif
+`endif
    output                led0,
    output                led2,
    output                led3,
@@ -122,6 +128,17 @@ assign tmclk_buf        = clk8_p;
 assign cqetmclk_buf     = clk6_p;
 assign dbg_clk_buf      = clk5_p;
 assign cpu_clk_src_i    = dbg_clk_buf;
+`ifdef UVHS_ASYNC_SOC
+wire llc_clk_buf        = llc_clk_p;
+wire difftest_ref_clk_i;
+assign ref_clk_i        = llc_clk_buf;
+// Match SOC_CLK_CTRL with a parallel BUFGCE on difftest_ref_clk_i under clk5_p.
+(* DONT_TOUCH = "true" *) BUFGCE bufg_ref_clk (
+   .O  (difftest_ref_clk_i),
+   .I  (cpu_clk_src_i),
+   .CE (1'b1)
+);
+`else
 `ifdef NO_DIFF
 assign ref_clk_i        = cpu_clk_src_i;
 `else
@@ -131,6 +148,7 @@ assign ref_clk_i        = cpu_clk_src_i;
    .I  (cpu_clk_src_i),
    .CE (1'b1)
 );
+`endif
 `endif
 assign dev_clk_i        = cqetmclk_buf;
 assign sys_rstn_to_core = rstn_sw6;
@@ -290,6 +308,11 @@ core_def core_def (
    .init_calib_complete          (led3),
    .cpu_clk_src_i                (cpu_clk_src_i),
    .ref_clk_i                    (ref_clk_i),
+`ifdef UVHS
+`ifdef UVHS_ASYNC_SOC
+   .difftest_ref_clk_i           (difftest_ref_clk_i),
+`endif
+`endif
    .dev_clk_i                    (dev_clk_i),
    .sys_rstn                     (sys_rstn_to_core),
    .cpu_rstn                     (cpu_rstn_to_core),

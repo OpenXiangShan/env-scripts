@@ -30,6 +30,11 @@ module core_def (
     output                                     init_calib_complete,
     input                                      cpu_clk_src_i, // Divider output for the CPU gate.
     input                                      ref_clk_i,     // Buffered reference and peripheral clock.
+`ifdef UVHS
+`ifdef UVHS_ASYNC_SOC
+    input                                      difftest_ref_clk_i, // Buffered DiffTest clock under clk5_p.
+`endif
+`endif
     input                                      dev_clk_i,
     input                                      sys_rstn,
     input                                      cpu_rstn,
@@ -81,6 +86,15 @@ module core_def (
   wire inter_soc_sync_rstn;
   wire sys_rstn_io;
   wire difftest_clock_gate_enable;
+  wire difftest_ref_clk;
+`ifdef UVHS_ASYNC_SOC
+  wire inter_llc_clk;
+  wire inter_llc_sync_rstn;
+  wire llc_clock_gate_enable;
+  assign difftest_ref_clk = difftest_ref_clk_i;
+`else
+  assign difftest_ref_clk = ref_clk_i;
+`endif
   (* mark_debug = "true" *) wire io_host_ila_trigger;
 
   wire axi_bus_clk;
@@ -267,7 +281,7 @@ module core_def (
   wire difftest_ref_rstn = sys_rstn;
 
   xdma_ep xdma_ep_i (
-      .cpu_clk               (ref_clk_i),
+      .cpu_clk               (difftest_ref_clk),
       .cpu_rstn              (sys_rstn),
       `AXIS_CONNECT(S00_AXIS_0, difftest_to_host_axis),
       `AXIS_CONNECT(M00_AXIS_0, difftest_from_host_axis),
@@ -315,7 +329,11 @@ module core_def (
                            cpu2ddr_arid, uvhs_ddr_araddr, uvhs_ddr_rid),
       .ddr4ip_dut_axi_awregion(4'b0),
       .ddr4ip_dut_axi_arregion(4'b0),
+`ifdef UVHS_ASYNC_SOC
+      .ddr4ip_dut_axi_aclk_en (llc_clock_gate_enable),
+`else
       .ddr4ip_dut_axi_aclk_en (difftest_clock_gate_enable),
+`endif
       .sysbus_ghbd_i          (256'b0),
       .sysbus_ghbd_o          (),
 `ifdef UVHS_VP1902
@@ -389,13 +407,19 @@ module core_def (
       .soc_clk_in         (cpu_clk_src_i),
       .soc_clk_out        (inter_soc_clk),
       .soc_clk_en         (difftest_clock_gate_enable),
+`ifdef UVHS_ASYNC_SOC
+      .soc_async_clk_in   (ref_clk_i),
+      .soc_async_clk_out  (inter_llc_clk),
+      .soc_async_clk_en   (llc_clock_gate_enable),
+      .soc_async_rstn_out (inter_llc_sync_rstn),
+`endif
       .rtc_clk            (tmclk),
       .soc_rstn_in        (cpu_rstn),
       .soc_rstn_out       (inter_soc_sync_rstn),
       .sys_rstn_in        (sys_rstn),
       .sys_rstn_out       (sys_rstn_io),
 `ifndef NO_DIFF
-      .diff_ref_clk       (ref_clk_i),
+      .diff_ref_clk       (difftest_ref_clk),
       .diff_ref_rstn      (difftest_ref_rstn),
       .diff_host_clk      (difftest_pcie_clock),
       .diff_to_host_en    (difftest_to_host_en),
@@ -449,9 +473,16 @@ module core_def (
   );
 
   AXI_bridge CFG_AXI_bridge_i (
+`ifdef UVHS_ASYNC_SOC
+      .SYS_INTER_CLK      (inter_llc_clk),
+`ifdef UVHS
+      .SYS_INTER_ARESETN  (inter_llc_sync_rstn),
+`endif
+`else
       .SYS_INTER_CLK      (inter_soc_clk),
 `ifdef UVHS
       .SYS_INTER_ARESETN  (inter_soc_sync_rstn),
+`endif
 `endif
       .UART_ACLK          (uart_sclk),
       .UART_ARESETN       (uart_sclk_sync_rstn),
