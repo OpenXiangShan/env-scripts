@@ -9,6 +9,9 @@ set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
+set uvhs_virtio [uvhs::env_or_default UVHS_VIRTIO_ENABLE 0]
+set uvhs_io_en [expr {[uvhs::env_or_default UVHS_VUART_ENABLE 0] || $uvhs_virtio}]
+set uvhs_need_generalbd [expr {$uvhs_use_gbus_host || $uvhs_io_en}]
 uvhs::source_platform board.tcl
 uvhs::source_platform partition.tcl
 
@@ -34,6 +37,7 @@ set_option clock.async_control.force_accept true
 set_option time.enable_sign_off true
 set_option time.incremental_sign_off true
 
+uvhs::apply_gclk_list
 uvhs::board::backend_setup
 
 create_design -name test
@@ -44,7 +48,7 @@ if {[llength $uvhs_ddr_cell] != 1} {
     error "expected one UVHS DUT DDR instance, got [llength $uvhs_ddr_cell]"
 }
 set fpga_diff_flash_fpga [uvhs::board::partition [lindex $uvhs_ddr_cell 0]]
-if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f1 f2 f3}} {
+if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {none f0 f1 f2 f3}} {
     error "partition.tcl did not record fpga_diff_flash_fpga"
 }
 set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
@@ -132,11 +136,48 @@ foreach {clock_name master_name cell_candidates} {
     }
     create_generated_clock -add -name $clock_name \
         -master_clock $master_clock -source $input_pin -divide_by 1 $output_pin
+    # Multi-FPGA virtual IO needs a local SoC clock at the peripheral bridge.
+    if {$uvhs_io_en && $uvhs_platform eq "VU19P" && [uvhs::single_fpga] eq "" &&
+        $clock_name eq "SOC_GATED_CLK"} {
+        config_clock -localize [get_clocks $clock_name]
+    }
 }
 
-proc uvhs_run_clock_step {step_cmd allow_gbus_recovery has_gbus_host_payload_pins} {
+proc uvhs_run_clock_step {step_cmd allow_gbus_recovery has_gbus_host_payload_pins strict} {
     if {!$allow_gbus_recovery} {
         uplevel 1 [list $step_cmd]
+        return
+    }
+    if {$strict} {
+        # P4 can return an empty error. Only trust new diagnostics from this
+        # step, and only for exact vendor payload pins ignored below.
+        set log uv_shell.log
+        set start [expr {[file exists $log] ? [file size $log] : 0}]
+        if {![catch {uplevel 1 [list $step_cmd]} err opts]} {
+            return
+        }
+        set diagnostics [split $err "\n"]
+        if {[file exists $log]} {
+            set fh [open $log r]
+            seek $fh $start
+            foreach line [split [read $fh] "\n"] {
+                if {[regexp {ERROR:|FATAL:} $line]} { lappend diagnostics $line }
+            }
+            close $fh
+        }
+        set vendor_re {^\s*\[TCK-(?:104|123)\]\s+ERROR:[^;']*'(?:core_def/)?([^']+/(?:sysbus_ghbd|gbd_sysbus)_[io]\[[0-9]+\])'}
+        set hits 0
+        foreach line $diagnostics {
+            if {[string trim $line] eq ""} { continue }
+            if {![regexp $vendor_re $line -> pin] ||
+                [regexp {FATAL:|ERROR:.*ERROR:} $line] ||
+                "core_def/$pin" ni $::gbus_payload_pins} {
+                return -options $opts $err
+            }
+            incr hits
+        }
+        if {!$hits} { return -options $opts $err }
+        puts "WARNING: $step_cmd reported $hits vendor-only sysbus diagnostics"
         return
     }
     # UVHS may terminate infer_clock/transform_clock on LAST_VALUE annotations
@@ -162,7 +203,7 @@ proc uvhs_run_clock_step {step_cmd allow_gbus_recovery has_gbus_host_payload_pin
 # option after infer_clock is too late because TCK-104/TCK-123 abort inference.
 set gbus_payload_pins {}
 set has_gbus_host_payload_pins 0
-if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
+if {$uvhs_need_generalbd || $uvhs_platform eq "VP1902"} {
     # Do not pass the complete pattern list as one braced argument.  UVHS
     # treats that as a single pattern containing spaces and returns no pins,
     # leaving the protected-IP LAST_VALUE payload annotations active.  Query
@@ -184,8 +225,24 @@ if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
     }
     if {$uvhs_use_gbus_host} {
         lappend gbus_payload_buses {*}$gbus_host_buses
+    } elseif {$uvhs_io_en} {
+        # Only XDMA and NO_DIFF instantiate a local GeneralBD.
+        set gbd_cell [get_cells -quiet {core_def/U_UVHS_IO_SUBSYS/U_UVHS_IO_CSR/*U_UVHS_IO_GENERALBD}]
+        if {[llength $gbd_cell] != 1} {
+            error "expected one local IO GeneralBD, got $gbd_cell"
+        }
+        set gbd_cell [lindex $gbd_cell 0]
+        lappend gbus_payload_buses $gbd_cell/gbd_sysbus_i $gbd_cell/gbd_sysbus_o
+    }
+    if {$uvhs_virtio} {
+        lappend gbus_payload_buses \
+            core_def/U_UVHS_IO_SUBSYS/U_UVHS_VIRTIO_GBUS/sysbus_ghbd_i \
+            core_def/U_UVHS_IO_SUBSYS/U_UVHS_VIRTIO_GBUS/sysbus_ghbd_o
     }
     foreach gbus_payload_bus $gbus_payload_buses {
+        if {$fpga_diff_flash_fpga eq "none" && [string match core_def/U_UVHS_FLASH_GBUS/* $gbus_payload_bus]} {
+            continue
+        }
         set is_host_bus [expr {$gbus_payload_bus in $gbus_host_buses}]
         for {set gbus_payload_bit 0} {$gbus_payload_bit < 256} {incr gbus_payload_bit} {
             set matched_pin [get_pins -quiet [format {%s[%d]} $gbus_payload_bus $gbus_payload_bit]]
@@ -212,10 +269,11 @@ if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
         puts "WARNING: no linked GBus protected-IP sysbus payload pins before infer_clock"
     }
 }
-uvhs_run_clock_step infer_clock $uvhs_use_gbus_host $has_gbus_host_payload_pins
+set strict_gbd [expr {$uvhs_io_en || $fpga_diff_flash_fpga eq "none"}]
+uvhs_run_clock_step infer_clock $uvhs_need_generalbd $has_gbus_host_payload_pins $strict_gbd
 report_clock -inferred
 fpga_diff_set_async_clock_groups
-uvhs_run_clock_step transform_clock $uvhs_use_gbus_host $has_gbus_host_payload_pins
+uvhs_run_clock_step transform_clock $uvhs_need_generalbd $has_gbus_host_payload_pins $strict_gbd
 set fill_rate_args {}
 foreach {option variable} {
     -lut UVHS_LUT_FILL_RATE

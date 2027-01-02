@@ -187,4 +187,23 @@ namespace eval uvhs {
         set_option compile.strategyNum 1
         set_option compile.strategy0 [resolve_pnr_strategy $req]
     }
+
+    proc single_fpga {} {
+        set fpga [string tolower [string trim [env_or_default UVHS_SINGLE_FPGA ""]]]
+        if {$fpga ne "" && [platform_slug] ne "vu19p"} {
+            error "UVHS_SINGLE_FPGA is supported only on VU19P"
+        }
+        if {$fpga ne "" && $fpga ni {b0.f0 b0.f1 b0.f2 b0.f3}} {
+            error "UVHS_SINGLE_FPGA must be one of {b0.f0 b0.f1 b0.f2 b0.f3}, got '$fpga'"
+        }
+        return $fpga
+    }
+
+    proc apply_gclk_list {} {
+        set gclk_list [string trim [env_or_default UVHS_GCLK_LIST ""]]
+        if {$gclk_list ne "" && [platform_slug] eq "vu19p"} {
+            uplevel #0 [list set_option binding.global.clock.list $gclk_list]
+            puts "INFO: set UVHS multi-user global clock indexes: {$gclk_list}"
+        }
+    }
 }

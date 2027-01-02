@@ -3,6 +3,11 @@ UVHS_COMPILATION_DIR := $(UVHS_ROOT_DIR)/uvhs/compilation
 UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 
 UVHS_PLATFORM ?= VU19P
+UVHS_VUART_ENABLE ?= 0
+UVHS_VIRTIO_ENABLE ?= 0
+UVHS_SINGLE_FPGA ?=
+UVHS_GCLK_LIST ?=
+UVHS_ALLOCATE_BOARD ?=
 ifeq ($(filter VU19P VP1902,$(UVHS_PLATFORM)),)
 $(error UVHS_PLATFORM must be VU19P or VP1902, got '$(UVHS_PLATFORM)')
 endif
@@ -16,7 +21,7 @@ UVHS_RUNTIME_TO ?= $(strip $(UVHS_KEEP_FPGAS))
 UVHS_BIND_UART_DEFAULT := 0
 else
 UVHS_PLATFORM_SLUG := vu19p
-UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
+UVHS_KEEP_FPGAS ?= $(if $(strip $(UVHS_SINGLE_FPGA)),$(UVHS_SINGLE_FPGA),b0.f0 b0.f1 b0.f2)
 UVHS_SHELL_BIN := uv_shell
 UVHS_RT_SHELL_ARGS := -rt_shell -workdir
 UVHS_RUNTIME_TO ?=
@@ -103,6 +108,9 @@ UVHS_TOOL_ENV = \
 	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH:/sbin:/usr/sbin" \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" \
+	UVHS_ALLOCATE_BOARD="$(UVHS_ALLOCATE_BOARD)" \
+	UVHS_SINGLE_FPGA="$(strip $(UVHS_SINGLE_FPGA))" \
+	UVHS_GCLK_LIST="$(UVHS_GCLK_LIST)" \
 	UVHS_RUNTIME_TO="$(UVHS_RUNTIME_TO)" \
 	UVHS_CPU_FREQ_HZ="$(UVHS_CPU_FREQ_HZ)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
@@ -116,6 +124,8 @@ UVHS_FLOW_ENV = \
 	$(UVHS_TOOL_ENV) \
 	UVHS_FLOW=1 \
 	CPU="$(CPU)" \
+	UVHS_VUART_ENABLE="$(UVHS_VUART_ENABLE)" \
+	UVHS_VIRTIO_ENABLE="$(UVHS_VIRTIO_ENABLE)" \
 	NO_DIFF="$(NO_DIFF)" \
 	UVHS_VP1902_GLOBAL_CLOCKS="$(UVHS_VP1902_GLOBAL_CLOCKS)" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
@@ -186,7 +196,8 @@ uvhs_preflight: check_project_name
 		done; \
 		[[ -d "$(CORE_DIR)" ]] || { echo "ERROR: directory not found: $(CORE_DIR)" >&2; exit 1; }; \
 		if [[ "$(UVHS_PLATFORM)" == "VP1902" ]]; then \
-			if [[ "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "GBUS" ]]; then \
+			if [[ "$(UVHS_VUART_ENABLE)" == "1" || "$(UVHS_VIRTIO_ENABLE)" == "1" || \
+			      ( "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "GBUS" ) ]]; then \
 				for file in \
 					"$$UV_ROOT/platform/U2.2/Prototype/ips/gbd/generalBD/rtl/generalBD.v" \
 					"$$UV_ROOT/platform/V1/Prototype/ips/gbd/prepare_ip.py"; do \
@@ -227,7 +238,8 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_COMPAT_BIN)/python"
 	ln -sfn "$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
 		"$(UVHS_COMPAT_BIN)/python3"
-	if [ "$(UVHS_PLATFORM)" = "VP1902" ] || { [ "$(NO_DIFF)" != "1" ] && [ "$(DIFFTEST_HOSTIF)" = "GBUS" ]; }; then \
+	if [ "$(UVHS_PLATFORM)" = "VP1902" ] || [ "$(UVHS_VUART_ENABLE)" = "1" ] || \
+	   [ "$(UVHS_VIRTIO_ENABLE)" = "1" ] || { [ "$(NO_DIFF)" != "1" ] && [ "$(DIFFTEST_HOSTIF)" = "GBUS" ]; }; then \
 		ln -sfn "$(UVHS_COMPILATION_DIR)/shell_compat.sh" \
 			"$(UVHS_COMPAT_BIN)/make"; \
 	else \
@@ -245,6 +257,9 @@ uvhs_prepare: uvhs_preflight
 
 uvhs_project: uvhs_prepare
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+		UVHS_VUART_ENABLE="$(UVHS_VUART_ENABLE)" \
+		UVHS_VIRTIO_ENABLE="$(UVHS_VIRTIO_ENABLE)" \
+		UVHS_SINGLE_FPGA="$(strip $(UVHS_SINGLE_FPGA))" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
