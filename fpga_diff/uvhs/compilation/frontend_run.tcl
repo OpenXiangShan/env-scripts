@@ -82,12 +82,15 @@ set uvhs_platform [dict get $uvhs_cfg platform]
 set uvhs_no_diff [dict get $uvhs_cfg no_diff]
 set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
+set uvhs_virtio [uvhs::env_or_default UVHS_VIRTIO_ENABLE 0]
+set uvhs_io_en [expr {[uvhs::env_or_default UVHS_VUART_ENABLE 0] || $uvhs_virtio}]
+set uvhs_need_generalbd [expr {$uvhs_use_gbus_host || $uvhs_io_en}]
 uvhs::source_platform board.tcl
 
 set_parallel_option -max_threads [uvhs::env_int UVHS_FRONTEND_MAX_THREADS 4 1 32] \
     -max_processes [uvhs::env_int UVHS_FRONTEND_MAX_PROCESSES 16 1 64] -label frontend
 set_parallel_option -max_threads 16 -label runtime
-if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
+if {$uvhs_need_generalbd || $uvhs_platform eq "VP1902"} {
     # Protected-IP and VP1902 liberty-gen worker makefiles use bash-only redirection
     # (`>& exec.log`) and invoke `patched_vivado` (bash syntax with `#!/bin/sh`).
     set ::env(SHELL) /bin/bash
@@ -103,6 +106,16 @@ set_option global.log.label MEMORY
 set_option syn.checkMultiDriver false
 set_option syn.multipleDriverConflict WOR
 set_option syn.engine uvsyn
+if {[uvhs::single_fpga] ne "" || $uvhs_io_en} {
+    set uvhs_never_inline_modules {xilnx_crg}
+    if {$uvhs_io_en} {
+        lappend uvhs_never_inline_modules uvhs_io_subsys uvhs_io_csr_hub
+    }
+    if {$uvhs_virtio} {
+        lappend uvhs_never_inline_modules uvhs_gbus_dma_bridge
+    }
+    set_option syn.inline.neverModules $uvhs_never_inline_modules
+}
 set_option time.auto_clock_config true
 set_option clock.transform_clock.multi_iteration true
 set_option clock.glitch.force_transform true
@@ -111,6 +124,7 @@ set_option time.enable_sign_off true
 set_option time.incremental_sign_off true
 set_option signal.uhd.sampling_clock.allow_local_clock true
 
+uvhs::apply_gclk_list
 set design_top fpga_top_debug
 set ddr_inst_path ${design_top}.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 uvhs::board::frontend_setup
@@ -134,12 +148,15 @@ if {$uvhs_no_diff} {
     puts "INFO: skip DiffTest host blackbox imports for NO_DIFF=1"
 } elseif {$uvhs_hostif eq "XDMA"} {
     uvhs::import_blackbox xdma_ep ./rtl/device/pcie/xdma_ep.dcp
-} else {
+}
+if {$uvhs_need_generalbd} {
     # GeneralBD must be registered as a UVHS general-bus endpoint. Use the
     # vendor's set_blackbox -generalbd form while retaining clock-enable
     # metadata.
     uvhs::import_blackbox generalBD ./rtl/soc/generalBD.dcp \
         -clock_enable_pairs {i_clk i_clk_en 1} -generalbd
+}
+if {$uvhs_use_gbus_host} {
     if {$uvhs_platform ne "VP1902"} {
         uvhs::import_blackbox gbus_clk_wiz ./rtl/soc/gbus_clk_wiz.dcp
     } else {

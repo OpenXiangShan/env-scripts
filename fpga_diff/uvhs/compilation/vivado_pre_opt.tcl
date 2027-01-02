@@ -294,6 +294,110 @@ if {[llength $fpga_diff_async_groups] >= 4} {
     set_clock_groups -asynchronous {*}$fpga_diff_async_groups
 }
 
+proc fpga_diff_min_clock_period {label cells} {
+    set clks [get_clocks -quiet -of_objects \
+        [get_pins -quiet -of_objects $cells -filter {IS_CLOCK}]]
+    if {![llength $clks]} {
+        error "no clock found on $label registers"
+    }
+    set min_period ""
+    foreach clk_obj $clks {
+        set period [get_property PERIOD $clk_obj]
+        if {$min_period eq "" || $period < $min_period} {
+            set min_period $period
+        }
+    }
+    return $min_period
+}
+
+proc fpga_diff_constrain_gray_bus_skew {pool label dst_patterns expected_width} {
+    set dst_cells [dict values [fpga_diff_match_dict $pool $dst_patterns]]
+    if {[llength $dst_cells] != $expected_width} {
+        error [format "expected %d Gray sync registers for %s, got %d" \
+            $expected_width $label [llength $dst_cells]]
+    }
+    set d_pins [get_pins -quiet -of_objects $dst_cells -filter {REF_PIN_NAME == D}]
+    set src_cells {}
+    foreach cell [all_fanin -flat -startpoints_only -only_cells -trace_arcs all $d_pins] {
+        if {[get_property IS_SEQUENTIAL $cell] && $cell ni $src_cells} {
+            lappend src_cells $cell
+        }
+    }
+    if {[llength $src_cells] != $expected_width} {
+        error [format "expected %d Gray launch registers for %s, got %d" \
+            $expected_width $label [llength $src_cells]]
+    }
+    set launch_period [fpga_diff_min_clock_period "$label launch" $src_cells]
+    set capture_period [fpga_diff_min_clock_period "$label capture" $dst_cells]
+    set skew_bound [expr {$launch_period < $capture_period ? $launch_period : $capture_period}]
+    set_max_delay -datapath_only -from $src_cells -to $dst_cells $skew_bound
+    set_bus_skew -from $src_cells -to $dst_cells $skew_bound
+    puts [format "INFO: constrained %s Gray max delay and bus skew <= %.3f ns (src=%d dst=%d)" \
+        $label $skew_bound [llength $src_cells] [llength $dst_cells]]
+}
+
+set fpga_diff_io_pool {}
+if {[llength $fpga_diff_cores]} {
+    foreach core $fpga_diff_cores {
+        set io_sub [get_cells -quiet [list \
+            "$core/U_UVHS_IO_SUBSYS" "$core/U_UVHS_IO_SUBSYS_UVin_*"]]
+        set fpga_diff_io_pool [dict merge $fpga_diff_io_pool \
+            [fpga_diff_collect_seq_dict $io_sub *gray_*sync1_reg*]]
+    }
+} else {
+    foreach cell [get_cells -hier -quiet {*gray_*sync1_reg*} -filter {IS_SEQUENTIAL}] {
+        dict set fpga_diff_io_pool $cell $cell
+    }
+}
+
+set fpga_diff_owns_vuart_cdc [expr {
+    [dict size [fpga_diff_match_dict $fpga_diff_io_pool {
+        *core_def/U_UVHS_IO_SUBSYS/U_UVHS_VUART0/u_tx_afifo/*
+        *core_def/U_UVHS_IO_SUBSYS/U_UVHS_VUART0/*u_tx_afifo*
+        *core_def/U_UVHS_IO_SUBSYS_UVin_U_UVHS_VUART0/*u_tx_afifo*
+    }]] > 0
+}]
+if {$fpga_diff_owns_vuart_cdc} {
+    foreach {fifo_name expected_width} {
+        u_tx_afifo 14
+        u_rx_afifo 12
+    } {
+        foreach {dir dst_name} {
+            {wgray->wgray_rsync1} wgray_rsync1
+            {rgray->rgray_wsync1} rgray_wsync1
+        } {
+            fpga_diff_constrain_gray_bus_skew $fpga_diff_io_pool \
+                "U_UVHS_VUART0/${fifo_name} ${dir}" [list \
+                "*core_def/U_UVHS_IO_SUBSYS/U_UVHS_VUART0/${fifo_name}/${dst_name}_reg*" \
+                "*core_def/U_UVHS_IO_SUBSYS/U_UVHS_VUART0/*${fifo_name}*${dst_name}_reg*" \
+                "*core_def/U_UVHS_IO_SUBSYS_UVin_U_UVHS_VUART0/*${fifo_name}*${dst_name}_reg*"] \
+                $expected_width
+        }
+    }
+}
+
+set fpga_diff_owns_virtio_dma_cdc [expr {
+    [dict size [fpga_diff_match_dict $fpga_diff_io_pool {
+        *core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/u_aw_fifo/*
+        *core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/*u_aw_fifo*
+        *core_def/U_UVHS_IO_SUBSYS_UVin_U_UVHS_GBUS_DMA_BRIDGE/*u_aw_fifo*
+    }]] > 0
+}]
+if {$fpga_diff_owns_virtio_dma_cdc} {
+    foreach fifo_name {u_aw_fifo u_w_fifo u_b_fifo u_ar_fifo u_r_fifo} {
+        foreach {dir dst_name} {
+            {wgray->wgray_rsync1} wgray_rsync1
+            {rgray->rgray_wsync1} rgray_wsync1
+        } {
+            fpga_diff_constrain_gray_bus_skew $fpga_diff_io_pool \
+                "U_UVHS_GBUS_DMA_BRIDGE/${fifo_name} ${dir}" [list \
+                "*core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/${fifo_name}/${dst_name}_reg*" \
+                "*core_def/U_UVHS_IO_SUBSYS/U_UVHS_GBUS_DMA_BRIDGE/*${fifo_name}*${dst_name}_reg*" \
+                "*core_def/U_UVHS_IO_SUBSYS_UVin_U_UVHS_GBUS_DMA_BRIDGE/*${fifo_name}*${dst_name}_reg*"] 6
+        }
+    }
+}
+
 # The XDMA IP creates a 1 MHz pre-PERST clock on this BUFG_GT. It is an
 # independent primary clock imported with the XDMA DCP, so it is not included
 # in the generated clocks rooted at the board PCIe reference clock above.
