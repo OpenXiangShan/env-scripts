@@ -109,6 +109,8 @@ generate_uvhs_filelist() {
   local hostif=${DIFFTEST_HOSTIF:-XDMA}
   [[ $hostif == XDMA || $hostif == GBUS ]] ||
     rtl_flist_fail "DIFFTEST_HOSTIF must be XDMA or GBUS: $hostif"
+  local vuart_en=${UVHS_VUART_ENABLE:-0}
+  [[ $vuart_en =~ ^[01]$ ]] || rtl_flist_fail "UVHS_VUART_ENABLE must be 0 or 1"
   local single_fpga=${UVHS_SINGLE_FPGA:-}
   local platform=${UVHS_PLATFORM:-VU19P}
   [[ $platform == VU19P || $platform == VP1902 ]] ||
@@ -160,6 +162,9 @@ generate_uvhs_filelist() {
         printf '+define+UVHS_NO_FLASH_GBUS\n'
       fi
     fi
+    if [[ $vuart_en == 1 ]]; then
+      printf '+define+UVHS_VUART_ENABLE\n'
+    fi
     tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu" "$core_rtl_dir/FpgaTop.sv"
     printf '+define+DDR4_16G_X8\n+define+DQ64\n+define+DDR4_2400\n'
     printf '+define+DQ=64\n+define+MICRON_DDR\n+define+DDR4_16Gbx8\n'
@@ -172,6 +177,13 @@ generate_uvhs_filelist() {
     printf '+incdir+%s/src/rtl/common\n' "$fpga_diff_dir"
     if [[ $no_diff == 0 && $hostif == GBUS ]]; then
       printf '+incdir+%s/uvhs/common\n' "$fpga_diff_dir"
+    fi
+
+    if [[ $vuart_en == 1 ]]; then
+      local io_rtl=$fpga_diff_dir/uvhs/io/rtl
+      printf '+incdir+%s\n' "$io_rtl" "$io_rtl/vuart"
+      printf '%s\n' "$io_rtl"/{uvhs_io_subsys,uvhs_peri_demux,uvhs_io_csr_hub}.sv \
+        "$io_rtl"/vuart/{uvhs_vuart_16550,uvhs_vuart_afifo}.sv
     fi
 
     # Explicit common RTL list (never sweeps untracked/experimental files)
@@ -220,6 +232,9 @@ generate_uvhs_filelist() {
       uvhs_gbus_z16
       uvhs_generalbd_axilite_bridge
     )
+  fi
+  if [[ $vuart_en == 1 ]]; then
+    required_modules+=(uvhs_io_subsys uvhs_peri_demux uvhs_io_csr_hub uvhs_vuart_16550 uvhs_vuart_afifo)
   fi
   for module_name in "${required_modules[@]}"; do
     found=0

@@ -157,7 +157,12 @@ module core_def (
 
   // External interrupts: UART0 maps to PLIC source 40 (bit 39)
   wire        uart0_int;
+`ifdef UVHS_VUART_ENABLE
+  wire vuart0_irq;
+  wire [63:0] cpu_int_mix = {24'b0, vuart0_irq, 39'b0};
+`else
   wire [63:0] cpu_int_mix = {24'b0, uart0_int, 39'b0};
+`endif
 
   // JTAG (UVHS does not expose SystemJTAG pads)
 `ifdef UVHS
@@ -175,12 +180,35 @@ module core_def (
   // -------------------------------------------------------------------------
   `AXI4_NOID_WIRES(rom_axi, 15, 64);
 
+`ifdef UVHS_VUART_ENABLE
+`ifdef DIFFTEST_HOST_GBUS
+  wire        ext_gbd_wr_en, ext_gbd_rd_en, ext_gbd_rdata_vld;
+  wire [15:0] ext_gbd_wr_addr, ext_gbd_rd_addr;
+  wire [31:0] ext_gbd_wdata, ext_gbd_rdata;
+`else
+  // The local GeneralBD shares Flash's bus. Keep both and the downstream
+  // peripherals alive across host-requested CPU resets.
+  wire [255:0] io_sysbus_to_gbd, io_sysbus_from_gbd;
+  wire io_gbus_rstn;
+  RST_SYNC U_UVHS_IO_GBUS_RST_SYNC (
+      .clk      (ref_clk_i),
+      .async_in (sys_rstn & rstn_sw4),
+      .sync_out (io_gbus_rstn)
+  );
+`define UVHS_LOCAL_GBD
+`endif
+`endif
+
 `ifdef XS_QSPI2ROM
   blk_mem_gen_0 u_rom (
       .rsta_busy (),
       .rstb_busy (),
       .s_aclk    (ref_clk_i),
+`ifdef UVHS_LOCAL_GBD
+      .s_aresetn (io_gbus_rstn),
+`else
       .s_aresetn (axi_bclk_sync_rstn),
+`endif
       `AXI4_NOID_CONNECT(s_axi, rom_axi)
   );
 `endif
@@ -196,10 +224,19 @@ module core_def (
   uvw_general_bus U_UVHS_FLASH_GBUS (
       .dut_axi_aclk    (ref_clk_i),
       .dut_axi_aclk_en (1'b1),
+`ifdef UVHS_LOCAL_GBD
+      .dut_axi_aresetn (io_gbus_rstn),
+`else
       .dut_axi_aresetn (axi_bclk_sync_rstn),
+`endif
       `AXI3_CONNECT(dut_axi, uvhs_flash_axi),
+`ifdef UVHS_LOCAL_GBD
+      .sysbus_ghbd_o   (io_sysbus_to_gbd),
+      .sysbus_ghbd_i   (io_sysbus_from_gbd)
+`else
       .sysbus_ghbd_o   (),
       .sysbus_ghbd_i   (256'b0)
+`endif
   );
 `else
   // Single-FPGA GBus mode omits U_UVHS_FLASH_GBUS so U_GBUS_HOST is the sole
@@ -275,6 +312,15 @@ module core_def (
       .gbus_host_clk  (gbus_host_clk),
       .host_rstn      (gbus_rstn),
       .to_host_en     (difftest_to_host_en),
+`ifdef UVHS_VUART_ENABLE
+      .ext_gbd_wr_en     (ext_gbd_wr_en),
+      .ext_gbd_wr_addr   (ext_gbd_wr_addr),
+      .ext_gbd_wdata     (ext_gbd_wdata),
+      .ext_gbd_rd_en     (ext_gbd_rd_en),
+      .ext_gbd_rd_addr   (ext_gbd_rd_addr),
+      .ext_gbd_rdata     (ext_gbd_rdata),
+      .ext_gbd_rdata_vld (ext_gbd_rdata_vld),
+`endif
       `AXIS_CONNECT(difftest_to_host_axis, difftest_to_host_axis),
       `AXIS_CONNECT(difftest_from_host_axis, difftest_from_host_axis),
       `AXILITE_CONNECT(difftest_cfg_axilite, difftest_cfg_axilite)
@@ -452,7 +498,11 @@ module core_def (
 
   syscfg U_SYS_CFG (
       .clk            (axi_bus_clk),
+`ifdef UVHS_LOCAL_GBD
+      .rst_n          (io_gbus_rstn),
+`else
       .rst_n          (axi_bclk_sync_rstn),
+`endif
       .apb_addr       (syscfg_paddr),
       .apb_selx       (syscfg_psel),
       .apb_enable     (syscfg_penable),
@@ -464,6 +514,63 @@ module core_def (
       .apb_slverr     (syscfg_pslverr)
   );
 
+`ifdef UVHS_VUART_ENABLE
+  `AXI4_WIRES(io2cfg, 31, 64, 2);
+  // FpgaTop exports SW6 & ~hostReset. SW6 clears HostConfigBar, so
+  // bypass it here: only SW5 and hostReset should reset the CPU path.
+  wire io_cpu_rstn = cpu_rstn & (~sys_rstn | sys_rstn_io);
+`ifdef DIFFTEST_HOST_GBUS
+  wire io_cpu_rstn_gbus;
+  RST_SYNC U_UVHS_IO_CPU_RST_SYNC (
+      .clk      (gbus_host_clk),
+      .async_in (io_cpu_rstn),
+      .sync_out (io_cpu_rstn_gbus)
+  );
+`endif
+  uvhs_io_subsys #(
+`ifdef DIFFTEST_HOST_GBUS
+      .USE_EXT_GBD        (1),
+      .SYNC_CPU_RSTN_GBUS (0)
+`else
+      .USE_EXT_GBD        (0),
+      .SYNC_CPU_RSTN_GBUS (1)
+`endif
+  ) U_UVHS_IO_SUBSYS (
+      .cpu_clk           (inter_soc_clk),
+      .cpu_rstn          (inter_soc_sync_rstn),
+`ifdef DIFFTEST_HOST_GBUS
+      .gbus_clk          (gbus_host_clk),
+      .gbus_rstn         (gbus_rstn),
+      .cpu_rstn_gbus_in  (io_cpu_rstn_gbus),
+      .gbd_sysbus_i      (256'd0),
+      .gbd_sysbus_o      (),
+      .ext_gbd_wr_en     (ext_gbd_wr_en),
+      .ext_gbd_wr_addr   (ext_gbd_wr_addr),
+      .ext_gbd_wdata     (ext_gbd_wdata),
+      .ext_gbd_rd_en     (ext_gbd_rd_en),
+      .ext_gbd_rd_addr   (ext_gbd_rd_addr),
+      .ext_gbd_rdata     (ext_gbd_rdata),
+      .ext_gbd_rdata_vld (ext_gbd_rdata_vld),
+`else
+      .gbus_clk          (ref_clk_i),
+      .gbus_rstn         (io_gbus_rstn),
+      .cpu_rstn_gbus_in  (io_cpu_rstn),
+      .gbd_sysbus_i      (io_sysbus_to_gbd),
+      .gbd_sysbus_o      (io_sysbus_from_gbd),
+      .ext_gbd_wr_en     (1'b0),
+      .ext_gbd_wr_addr   (16'd0),
+      .ext_gbd_wdata     (32'd0),
+      .ext_gbd_rd_en     (1'b0),
+      .ext_gbd_rd_addr   (16'd0),
+      .ext_gbd_rdata     (),
+      .ext_gbd_rdata_vld (),
+`endif
+      `AXI4_CONNECT(s, cpu2cfg),
+      `AXI4_CONNECT(cfg, io2cfg),
+      .vuart0_irq        (vuart0_irq)
+  );
+`endif
+
   AXI_bridge CFG_AXI_bridge_i (
       .SYS_INTER_CLK      (inter_soc_clk),
 `ifdef UVHS
@@ -472,8 +579,17 @@ module core_def (
       .UART_ACLK          (uart_sclk),
       .UART_ARESETN       (uart_sclk_sync_rstn),
       .ACLK               (ref_clk_i),
+`ifdef UVHS_LOCAL_GBD
+      .ARESETN            (io_gbus_rstn),
+`undef UVHS_LOCAL_GBD
+`else
       .ARESETN            (axi_bclk_sync_rstn),
+`endif
+`ifdef UVHS_VUART_ENABLE
+      `AXI4_CONNECT(S00_AXI, io2cfg),
+`else
       `AXI4_CONNECT(S00_AXI, cpu2cfg),
+`endif
 `ifdef UVHS
       `AXI3_CONNECT(UVHS_FLASH_AXI, uvhs_flash_axi),
 `endif

@@ -269,6 +269,18 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         set uvhs_ddr_connector b0.[string toupper $tag]_FMC3
         set flash_fpga [expr {$uvhs_use_gbus_host ? "none" : $tag}]
     }
+    # Keep the MMIO demux and the peripheral bridge on the same FPGA.
+    if {[uvhs::env_or_default UVHS_VUART_ENABLE 0]} {
+        set io_cell [get_cells -quiet core_def/U_UVHS_IO_SUBSYS]
+        if {[llength $io_cell] != 1} {
+            error "expected one UVHS vUART subsystem on $io_fpga"
+        }
+        lappend uvhs_f0_cells [lindex $io_cell 0]
+        if {$single_fpga eq ""} {
+            # Keep dev_clk reset flops with CFG_AXI_bridge_i/UART_ACLK.
+            lappend uvhs_f0_cells {*}[uvhs::existing_cells {core_def/xilnx_crg}]
+        }
+    }
     create_fpga -name $io_fpga -cells $uvhs_f0_cells
     set_property -name connector -value $uvhs_ddr_connector \
         -objects $uvhs_ddr_cell
