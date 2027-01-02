@@ -25,6 +25,8 @@ ddr_ecc=$8
 platform=${UVHS_PLATFORM:-VU19P}
 hostif=${DIFFTEST_HOSTIF:-XDMA}
 no_diff=${NO_DIFF:-0}
+vuart_en=${UVHS_VUART_ENABLE:-0}
+[[ $vuart_en =~ ^[01]$ ]] || { echo "ERROR: UVHS_VUART_ENABLE must be 0 or 1" >&2; exit 64; }
 case "$platform" in
   VU19P) platform_slug=vu19p ;;
   VP1902) platform_slug=vp1902 ;;
@@ -199,6 +201,10 @@ source "$platform_script"
 config_stamp_file=$work_dir/.uvhs_ip_config
 expected_stamp=$(printf 'platform=%s\nhostif=%s\nno_diff=%s\nxdma_config=%s\nflash_axi_width=%s\nddr_width=%s\nddr_ecc=%s\n' \
   "$platform" "$hostif" "$no_diff" "$xdma_config" "$flash_axi_width" "$ddr_width" "$ddr_ecc")
+# Preserve existing mainline stamps when the optional endpoint is off.
+if [[ $vuart_en == 1 ]]; then
+  expected_stamp+=$'\nvuart=1'
+fi
 if [[ $check_only == 1 && $force == 1 ]]; then
   exit 0
 elif [[ $force == 1 ]]; then
@@ -255,7 +261,7 @@ if [[ $no_diff == 1 ]]; then
         "$work_dir/rtl/stubs/gbus_axilite_cdc.v"
 fi
 generate_generalbus "$flash_axi_width"
-if [[ $use_gbus_host == 1 ]]; then
+if [[ $use_gbus_host == 1 || $vuart_en == 1 ]]; then
   prepare_generalbd
 fi
 flash_last_bit=$((flash_axi_width - 1))

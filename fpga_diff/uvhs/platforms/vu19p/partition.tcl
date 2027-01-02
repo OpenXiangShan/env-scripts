@@ -12,6 +12,7 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
     # Keep the XiangShan memory and configuration paths with the user DDR. Keep
     # the core and DiffTest host path with XDMA. UART pins remain on the
     # physical F1 daughter card.
+    set single_fpga [uvhs::single_fpga]
     set uvhs_f0_cells [list $uvhs_ddr_cell]
     set cfg [uvhs::effective_config]
     set uvhs_no_diff [dict get $cfg no_diff]
@@ -115,6 +116,9 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
 
     set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/cpu/core_with_l2}]
     if {[llength $uvhs_xiangshan_cell] == 1} {
+        if {$single_fpga ne ""} {
+            error "UVHS_SINGLE_FPGA requires a compact CPU, not XiangShan"
+        }
         set uvhs_nocmisc_prefix ${uvhs_nocmisc_path}/
         set uvhs_nocmisc_direct_cells {}
         foreach uvhs_nocmisc_cell \
@@ -225,20 +229,59 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         error "expected at most one XiangShan top cell, got [llength $uvhs_xiangshan_cell]"
     } else {
         puts "INFO: skip XiangShan partition constraints for this CPU"
-        set uvhs_config_path_cells [uvhs::existing_cells $uvhs_config_path_names]
-        set uvhs_flash_gbus_cell [get_cells -quiet {core_def/U_UVHS_FLASH_GBUS}]
-        if {[llength $uvhs_flash_gbus_cell] != 1} {
-            error "expected one UVHS Flash generalBus instance, got [llength $uvhs_flash_gbus_cell]"
+        if {$single_fpga ne "" && $uvhs_use_gbus_host} {
+            # UVHS_NO_FLASH_GBUS leaves only the DiffTest endpoint on this FPGA.
+            set uvhs_config_path_names [lsearch -all -inline -not -exact \
+                $uvhs_config_path_names core_def/U_UVHS_FLASH_GBUS]
+        } else {
+            set uvhs_flash_gbus_cell [get_cells -quiet {core_def/U_UVHS_FLASH_GBUS}]
+            if {[llength $uvhs_flash_gbus_cell] != 1} {
+                error "expected one UVHS Flash generalBus instance, got [llength $uvhs_flash_gbus_cell]"
+            }
         }
+        set uvhs_config_path_cells [uvhs::existing_cells $uvhs_config_path_names]
         set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_config_path_cells]
-        if {$uvhs_use_gbus_host} {
+        if {$single_fpga ne ""} {
+            set names {core_def/U_CPU_TOP core_def/xilnx_crg}
+            if {!$uvhs_no_diff && $uvhs_hostif eq "XDMA"} {
+                lappend names core_def/xdma_ep_i
+            }
+            foreach name $names {
+                set cell [get_cells -quiet $name]
+                if {[llength $cell] != 1} {
+                    error "expected one single-FPGA cell: $name"
+                }
+                lappend uvhs_f0_cells [lindex $cell 0]
+            }
+            lappend uvhs_f0_cells {*}$uvhs_gbus_host_cells
+        } elseif {$uvhs_use_gbus_host} {
             create_fpga -name b0.f2 -cells $uvhs_gbus_host_cells
             puts "INFO: constrain GBus host path to b0.f2: $uvhs_gbus_host_cells"
         }
     }
 
-    create_fpga -name b0.f0 -cells $uvhs_f0_cells
+    set io_fpga b0.f0
     set uvhs_ddr_connector b0.F0_FMC0
+    set flash_fpga f0
+    if {$single_fpga ne ""} {
+        set io_fpga $single_fpga
+        set tag [string range $single_fpga 3 end]
+        set uvhs_ddr_connector b0.[string toupper $tag]_FMC3
+        set flash_fpga [expr {$uvhs_use_gbus_host ? "none" : $tag}]
+    }
+    # Keep the MMIO demux and the peripheral bridge on the same FPGA.
+    if {[uvhs::env_or_default UVHS_VUART_ENABLE 0]} {
+        set io_cell [get_cells -quiet core_def/U_UVHS_IO_SUBSYS]
+        if {[llength $io_cell] != 1} {
+            error "expected one UVHS vUART subsystem on $io_fpga"
+        }
+        lappend uvhs_f0_cells [lindex $io_cell 0]
+        if {$single_fpga eq ""} {
+            # Keep dev_clk reset flops with CFG_AXI_bridge_i/UART_ACLK.
+            lappend uvhs_f0_cells {*}[uvhs::existing_cells {core_def/xilnx_crg}]
+        }
+    }
+    create_fpga -name $io_fpga -cells $uvhs_f0_cells
     set_property -name connector -value $uvhs_ddr_connector \
         -objects $uvhs_ddr_cell
     set uvhs_bound_ddr_connector \
@@ -251,7 +294,7 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         puts "INFO: constrain XiangShan memory path to b0.f0: $uvhs_memory_path_cells"
     }
     if {[info exists uvhs_config_path_cells]} {
-        puts "INFO: constrain configuration path to b0.f0: $uvhs_config_path_cells"
+        puts "INFO: constrain configuration path to $io_fpga: $uvhs_config_path_cells"
     }
 
     if {[llength $uvhs_xiangshan_cell] == 1} {
@@ -288,5 +331,5 @@ proc uvhs::board::partition {uvhs_ddr_cell} {
         }
     }
 
-    return f0
+    return $flash_fpga
 }
