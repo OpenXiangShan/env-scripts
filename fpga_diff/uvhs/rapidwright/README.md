@@ -1,9 +1,32 @@
 # RapidWright core reuse for UVHS
 
 Implement an out-of-context (OOC) core once and populate matching blackbox
-sockets across FPGA slots or SLRs. The opt-in targets in `rapidwright.mk` use
+sockets across FPGA slots or SLRs. The targets in `rapidwright.mk` use
 upstream RapidWright and Vivado. Run these examples from `env-scripts/fpga_diff`
 with absolute paths for the project (`$project`) and output root (`$out`).
+
+## Automatic multi-core reuse
+
+```bash
+make uvhs_rapidwright_fetch
+make uvhs_rapidwright_plan CPU=boom CORE_DIR="$core_dir"
+make uvhs CPU=boom CORE_DIR="$core_dir"
+```
+
+- **Modes (`UVHS_RAPIDWRIGHT ?= auto`)**: `auto` detects repeated homogeneous
+  cores, reuses or builds one cached OOC DCP under `RAPIDWRIGHT_OOC_CACHE_DIR`
+  (default `~/.cache/fpga_diff/rapidwright-ooc`), runs per-slot PnR/audit and
+  `fast_sign_off=0` signoff, and publishes `hw.dat`. When RTL is ineligible,
+  Java 17+/JAR/Vivado is missing, conflicting PnR/blackbox knobs are set, or
+  disjoint placement does not fit, `auto` falls back cleanly to the standard
+  UVHS flow (never auto-downloading the JAR). `on` makes these fatal; `off` or
+  `UVHS_PNR_GEN_ONLY=1` runs the standard Make flow directly.
+- **Overrides**: `RAPIDWRIGHT_CORE_MODULE` selects a non-preset core module;
+  `RAPIDWRIGHT_AUTO_CONFIG` points to a JSON file (`core_module`,
+  `core_filelist`, `ooc_pblocks`, `ooc_constraints`, `ooc_contain_routing`,
+  `ooc_allow_internal_bufg`, `ooc_hold_uncertainty`, `reserved_crs`,
+  `init_patches`, with paths relative to the JSON). Matching Make variables
+  override JSON fields; `RAPIDWRIGHT_INIT_PATCHES` appends to `init_patches`.
 
 ## VP1902 (UVHS-2)
 

@@ -5,6 +5,7 @@ set part "xcvu19p-fsva3824-2-e"
 set top_mod ""
 set out_dir ""
 set sockets {}
+set discover_module ""
 set threads 8
 
 foreach {opt value} $argv {
@@ -15,13 +16,17 @@ foreach {opt value} $argv {
         --top     { set top_mod $value }
         --out-dir { set out_dir [file normalize $value] }
         --socket  { lappend sockets $value }
+        --discover-module { set discover_module $value }
         --threads { set threads $value }
         default   { error "canonical_shell.tcl: unknown argument '$opt'" }
     }
 }
 
-if {$edif_path eq "" || $top_mod eq "" || $out_dir eq "" || [llength $sockets] == 0} {
-    error "canonical_shell.tcl requires --edif, --top, --out-dir, and at least one --socket"
+if {$edif_path eq "" || $top_mod eq "" || $out_dir eq ""} {
+    error "canonical_shell.tcl requires --edif, --top, and --out-dir"
+}
+if {([llength $sockets] == 0) == ($discover_module eq "")} {
+    error "specify either --socket or --discover-module"
 }
 if {![file isfile $edif_path]} {
     error "Input EDIF not found: $edif_path"
@@ -42,6 +47,17 @@ read_edif $unpacked_edf
 link_design -part $part -top $top_mod
 
 puts "CANONICAL_BB count=[llength [get_cells -hier -quiet -filter {IS_BLACKBOX}]]"
+
+if {$discover_module ne ""} {
+    set sockets [lsort [get_cells -hier -quiet -filter "IS_BLACKBOX && REF_NAME == $discover_module"]]
+    set fd [open [file join $out_dir sockets.txt] w]
+    foreach sock $sockets { puts $fd $sock }
+    close $fd
+    if {[llength $sockets] == 0} {
+        puts "CANONICAL_SHELL_OK sockets=0 pins=0"
+        exit 0
+    }
+}
 
 set expected_pins -1
 foreach sock $sockets {

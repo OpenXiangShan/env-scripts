@@ -66,6 +66,10 @@ UVHS_PNR_INCR_DCP_PATH := $(if $(strip $(UVHS_PNR_INCR_DCP)),$(abspath $(UVHS_PN
 UVHS_PNR_INCR_MODE ?= auto
 UVHS_PNR_INCR_FPGA ?=
 UVHS_PNR_GEN_ONLY ?= 0
+UVHS_RAPIDWRIGHT ?= auto
+ifeq ($(and $(filter 1,$(words $(UVHS_RAPIDWRIGHT))),$(filter auto on off,$(UVHS_RAPIDWRIGHT))),)
+$(error UVHS_RAPIDWRIGHT must be auto, on, or off, got '$(UVHS_RAPIDWRIGHT)')
+endif
 UVHS_BACKEND_SUCCESS_MARKER := $(if $(filter 1,$(UVHS_PNR_GEN_ONLY)),UVHS_PNR_GEN_SUCCESS,UVHS_BACKEND_SUCCESS)
 
 UVHS_DDR_RTL_INST := fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4
@@ -140,7 +144,7 @@ UVHS_FLOW_ENV = \
 	UVHS_PNR_GEN_ONLY="$(UVHS_PNR_GEN_ONLY)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
-	uvhs_frontend uvhs_backend uvhs_clean uvhs_write_bitstream \
+	uvhs_frontend _uvhs_frontend_run uvhs_backend uvhs_clean uvhs_write_bitstream \
 	uvhs_halt_soc uvhs_reset_cpu uvhs_write_ddr uvhs_write_flash \
 	uvhs_ila_arm uvhs_ila_upload uvhs_vcd uvhs_ila_clear \
 	uvhs_runtime_status uvhs_runtime_stop uvhs_bitstream \
@@ -246,6 +250,9 @@ uvhs_project: uvhs_prepare
 		-- $(RTL_INCLUDE)
 
 uvhs_frontend: uvhs_project
+	$(MAKE) _uvhs_frontend_run FPGA_BACKEND=uvhs
+
+_uvhs_frontend_run:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
 		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
@@ -253,8 +260,13 @@ uvhs_frontend: uvhs_project
 		grep -Fxq UVHS_FRONTEND_SUCCESS frontend_run.log'
 
 # Keep frontend and backend serialized even when the caller enables parallel make.
+ifneq ($(or $(filter off,$(UVHS_RAPIDWRIGHT)),$(filter 1,$(UVHS_PNR_GEN_ONLY))),)
 uvhs: uvhs_frontend
 	$(MAKE) uvhs_backend
+else
+uvhs: uvhs_project
+	$(UVHS_TOOL_ENV) python3 -B "$(RAPIDWRIGHT_DIR)/scripts/auto_reuse.py" run $(RAPIDWRIGHT_AUTO_ARGS)
+endif
 
 define uvhs_require_backend
 	@test "$(UVHS_PNR_GEN_ONLY)" != 1 || { \
