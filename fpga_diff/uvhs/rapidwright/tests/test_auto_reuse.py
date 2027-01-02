@@ -1,9 +1,12 @@
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import auto_reuse as auto
 import ooc_cache as ooc
 
 
@@ -109,3 +112,76 @@ class CoreTests(Files):
         bad.extend(dict(shift, crs=['S0X1Y4', cr]) for cr in ('S1X1Y4', 'S0X1Y0', 'S0X1Y6'))
         self.assertRaisesRegex(ValueError, 'cannot fit', ooc.solve_slot_placements, bad, 'vp1902', {1: ['a']})
 
+
+class AutoReuseTests(Files):
+    def setUp(self):
+        super().setUp()
+        root = str(self.root)
+        self.args = auto.parse_args(['run', '--cpu', 'boom', '--platform', 'vp1902', '--work-dir', root,
+                                    '--fpga-diff-dir', root, '--rapidwright-home', root, '--cache-dir', root,
+                                    '--filelist', str(self.flist), '--jar', str(self.jar), '--java', sys.executable,
+                                    '--vivado', str(self.write('2024.2/bin/vivado', 'mock'))])
+        Path(self.args.vivado).chmod(0o755)
+        self.db, self.log = self.root / 'hw.dat', self.root / 'backend_run.log'
+        java = subprocess.CompletedProcess([], 0, '', 'version "21"')
+        self.tool = self.enterContext(patch('subprocess.run', return_value=java))
+
+    def test_modes(self):
+        args = self.args
+        args.mode = 'off'
+        self.assertEqual(auto.plan_reuse(args)['reason'], 'UVHS_RAPIDWRIGHT=off')
+        for obj, key, value, reason in [(args, 'incr_mode', 'Quick', 'UVHS_PNR_INCR_MODE'),
+                                        (args, 'extra_blackboxes', 'SameLane=x', 'UVHS_EXTRA_BLACKBOXES'),
+                                        (args, 'vivado', '/missing', 'Vivado'), (args, 'jar', None, 'JAR'),
+                                        (self.tool.return_value, 'stderr', 'version "11"', 'Java 17')]:
+            with patch.object(obj, key, value):
+                args.mode = 'auto'
+                self.assertEqual(auto.plan_reuse(args)['decision'], 'fallback', reason)
+                args.mode = 'on'
+                self.assertRaisesRegex(ValueError, reason, auto.plan_reuse, args)
+
+    def execute(self, mode='auto'):
+        self.args.mode = mode
+        self.native = self.root / 'vivado/Rundir' / self.args.strategy / 'bitstream'
+        self.write(self.native / 'pnr_pre_wr_bit.dcp', 'native')
+        self.write(self.db / 'frontend', 'generated')
+        self.write('rapidwright/slots/F3/pnr/bitstream/pnr_routed.edf', 'edf')
+        slots = dict.fromkeys(['F2', 'F3'], (self.root, 'top', self.root))
+        self.tool.reset_mock()
+        with patch.object(auto, '_discover', return_value=(slots, {'F2': [], 'F3': ['a', 'b']})):
+            auto.run(self.args, auto.plan_reuse(self.args))
+        return [call.args[0] for call in self.tool.call_args_list]
+
+    def test_cold_warm(self):
+        for cold in (True, False):
+            self.write('rapidwright/signoff/system/hw.dat/signed', 'ok')
+            tokens = [arg for cmd in self.execute() for arg in cmd]
+            self.assertEqual(('--filelist' in tokens, '--check-reloc' in tokens), (cold, cold))
+            staged = self.root / 'rapidwright/blackbox/SameLane.dcp'
+            self.assertTrue(staged.is_file() and not staged.is_symlink())
+            self.assertEqual((self.native / 'pnr_routed.dcp').read_text(), 'native')
+            for arg in (f'UVHS_EXTRA_BLACKBOXES=SameLane={staged}', 'UVHS_PNR_STRATEGY=uv_placer_balance_slrs',
+                        'a:SAME', 'b:DROW=-120', '--routed-edf'):
+                self.assertIn(arg, tokens)
+            self.assertTrue((self.db / 'signed').exists())
+            self.assertIn('UVHS_BACKEND_SUCCESS', self.log.read_text())
+
+    def test_late_fallback(self):
+        self.args.config = str(self.write('cfg.json', '{"reserved_crs":["S0X1Y4"]}'))
+        self.assertRaisesRegex(ValueError, 'cannot fit', self.execute, 'on')
+        self.assertTrue(self.db.exists())
+        calls = self.execute()
+        self.assertFalse(self.db.exists())
+        self.assertEqual([(c[3], c[-1]) for c in calls[-2:]],
+                         [('_uvhs_frontend_run', 'UVHS_EXTRA_BLACKBOXES='), ('uvhs_backend', 'UVHS_PNR_GEN_ONLY=0')])
+
+    def test_failures(self):
+        self.args.init_patches = 'missing/id=1'
+        self.assertRaisesRegex(ValueError, 'unmatched init_patch', self.execute)
+        self.args.init_patches = ''
+        for failure in (None, subprocess.CalledProcessError(1, 'make')):
+            self.log.write_text('UVHS_BACKEND_SUCCESS')
+            with patch.object(auto, '_run', side_effect=failure):
+                self.assertRaises(subprocess.CalledProcessError if failure else FileNotFoundError, self.execute)
+            self.assertEqual((self.db / 'frontend').read_text(), 'generated')
+            self.assertFalse(self.log.exists() and 'UVHS_BACKEND_SUCCESS' in self.log.read_text())

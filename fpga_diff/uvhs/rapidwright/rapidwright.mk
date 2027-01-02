@@ -1,4 +1,4 @@
-# Opt-in UVHS RapidWright core implementation, relocation, and shell PnR.
+# UVHS RapidWright core implementation, relocation, and shell PnR.
 RAPIDWRIGHT_DIR := $(UVHS_ROOT_DIR)/uvhs/rapidwright
 
 RAPIDWRIGHT_VERSION := v2026.2.0-beta
@@ -18,7 +18,12 @@ RAPIDWRIGHT_SIGNOFF_PLATFORM ?= U2
 endif
 RAPIDWRIGHT_THREADS ?= $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
 
-RAPIDWRIGHT_OOC_CONTAIN_ROUTING ?= 1
+RAPIDWRIGHT_OOC_CACHE_DIR ?= $(HOME)/.cache/fpga_diff/rapidwright-ooc
+RAPIDWRIGHT_AUTO_CONFIG ?=
+RAPIDWRIGHT_CORE_MODULE ?=
+RAPIDWRIGHT_OOC_CONTAIN_ROUTING ?=
+RAPIDWRIGHT_OOC_ALLOW_INTERNAL_BUFG ?=
+RAPIDWRIGHT_OOC_HOLD_UNCERTAINTY ?=
 RAPIDWRIGHT_CONTAIN_ROUTING ?= 0
 RAPIDWRIGHT_HOLDFIX_ITERS ?= 3
 RAPIDWRIGHT_SKIP_BITSTREAM ?= 0
@@ -28,7 +33,29 @@ RAPIDWRIGHT_SIGNOFF_PROJECT_DIR ?= $(UVHS_WORK_DIR)
 RAPIDWRIGHT_SIGNOFF_STRATEGY ?= Strategy_uv_placer_balance_slrs
 RAPIDWRIGHT_SIGNOFF_PARALLEL ?= 0
 
-.PHONY: uvhs_rapidwright_fetch uvhs_rapidwright_check_reloc uvhs_rapidwright_ooc \
+RAPIDWRIGHT_AUTO_ARGS = \
+	--mode "$(UVHS_RAPIDWRIGHT)" --make "$(MAKE)" --fpga-diff-dir "$(UVHS_ROOT_DIR)" \
+	--work-dir "$(UVHS_WORK_DIR)" --filelist "$(UVHS_FILELIST)" --cpu "$(CPU)" \
+	--platform "$(UVHS_PLATFORM_SLUG)" --keep-fpgas "$(UVHS_KEEP_FPGAS)" --part "$(RAPIDWRIGHT_PART)" \
+	--signoff-platform "$(RAPIDWRIGHT_SIGNOFF_PLATFORM)" --strategy "$(RAPIDWRIGHT_SIGNOFF_STRATEGY)" \
+	--cache-dir "$(if $(strip $(RAPIDWRIGHT_OOC_CACHE_DIR)),$(abspath $(RAPIDWRIGHT_OOC_CACHE_DIR)))" \
+	--jar "$(if $(strip $(RAPIDWRIGHT_JAR)),$(abspath $(RAPIDWRIGHT_JAR)))" \
+	--java "$(RAPIDWRIGHT_JAVA)" --java-xmx "$(RAPIDWRIGHT_JAVA_XMX)" \
+	--rapidwright-home "$(if $(strip $(RAPIDWRIGHT_HOME)),$(abspath $(RAPIDWRIGHT_HOME)))" \
+	--vivado "$(RAPIDWRIGHT_VIVADO)" --threads "$(RAPIDWRIGHT_THREADS)" --parallel "$(RAPIDWRIGHT_SIGNOFF_PARALLEL)" \
+	--core-module "$(RAPIDWRIGHT_CORE_MODULE)" \
+	--config "$(if $(strip $(RAPIDWRIGHT_AUTO_CONFIG)),$(abspath $(RAPIDWRIGHT_AUTO_CONFIG)))" \
+	--ooc-pblocks "$(RAPIDWRIGHT_OOC_PBLOCKS)" \
+	--ooc-constraints "$(foreach cf,$(RAPIDWRIGHT_OOC_CONSTRAINTS),$(abspath $(cf)))" \
+	--ooc-contain-routing "$(RAPIDWRIGHT_OOC_CONTAIN_ROUTING)" \
+	--ooc-allow-internal-bufg "$(RAPIDWRIGHT_OOC_ALLOW_INTERNAL_BUFG)" \
+	--ooc-hold-uncertainty "$(RAPIDWRIGHT_OOC_HOLD_UNCERTAINTY)" \
+	--slot-contain-routing "$(RAPIDWRIGHT_CONTAIN_ROUTING)" --holdfix-iters "$(RAPIDWRIGHT_HOLDFIX_ITERS)" \
+	--allow-unprobed-deltas "$(RAPIDWRIGHT_ALLOW_UNPROBED_DELTAS)" --init-patches "$(RAPIDWRIGHT_INIT_PATCHES)" \
+	--extra-blackboxes "$(UVHS_EXTRA_BLACKBOXES)" --pnr-gen-only "$(UVHS_PNR_GEN_ONLY)" \
+	--incr-dcp "$(UVHS_PNR_INCR_DCP_PATH)" --incr-mode "$(UVHS_PNR_INCR_MODE)" --pnr-fpgas "$(UVHS_PNR_FPGAS)"
+
+.PHONY: uvhs_rapidwright_plan uvhs_rapidwright_fetch uvhs_rapidwright_check_reloc uvhs_rapidwright_ooc \
 	uvhs_rapidwright_canonical uvhs_rapidwright_stitch uvhs_rapidwright_pnr \
 	uvhs_rapidwright_audit uvhs_rapidwright_signoff
 
@@ -37,6 +64,9 @@ define rapidwright_java
 RAPIDWRIGHT_PATH="$(RAPIDWRIGHT_HOME)" "$(RAPIDWRIGHT_JAVA)" -Xmx$(RAPIDWRIGHT_JAVA_XMX) \
 	-cp "$(RAPIDWRIGHT_JAR)" "$(RAPIDWRIGHT_DIR)/java/$(1).java"
 endef
+
+uvhs_rapidwright_plan: uvhs_project
+	$(UVHS_TOOL_ENV) python3 -B "$(RAPIDWRIGHT_DIR)/scripts/auto_reuse.py" plan $(RAPIDWRIGHT_AUTO_ARGS)
 
 uvhs_rapidwright_fetch:
 	python3 "$(RAPIDWRIGHT_DIR)/scripts/fetch_rapidwright.py" \
@@ -58,7 +88,9 @@ uvhs_rapidwright_ooc:
 		-source "$(RAPIDWRIGHT_DIR)/tcl/ooc_core.tcl" -tclargs \
 		--in-dcp "$(abspath $(RAPIDWRIGHT_OOC_IN_DCP))" \
 		--out-dir "$(abspath $(RAPIDWRIGHT_OOC_OUT_DIR))" \
-		--contain-routing "$(RAPIDWRIGHT_OOC_CONTAIN_ROUTING)" \
+		--contain-routing "$(or $(RAPIDWRIGHT_OOC_CONTAIN_ROUTING),1)" \
+		$(if $(strip $(RAPIDWRIGHT_OOC_ALLOW_INTERNAL_BUFG)),--allow-internal-bufg "$(RAPIDWRIGHT_OOC_ALLOW_INTERNAL_BUFG)") \
+		$(if $(strip $(RAPIDWRIGHT_OOC_HOLD_UNCERTAINTY)),--hold-uncertainty "$(RAPIDWRIGHT_OOC_HOLD_UNCERTAINTY)") \
 		--threads "$(RAPIDWRIGHT_THREADS)" \
 		$(foreach pb,$(RAPIDWRIGHT_OOC_PBLOCKS),--pblock "$(pb)") \
 		$(foreach cf,$(RAPIDWRIGHT_OOC_CONSTRAINTS),--constraints "$(abspath $(cf))")
