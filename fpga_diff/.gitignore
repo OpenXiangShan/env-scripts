@@ -9,3 +9,5 @@ fpga_*/
 */cpu_files.tcl
 # Keep stale output from revisions that generated the list beside Vivado Tcl.
 vivado/tcl/cpu_files.tcl
+uvhs/io/tb/obj_dir/
+uvhs/io/tb/obj_dir_ser/

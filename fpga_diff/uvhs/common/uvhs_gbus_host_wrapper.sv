@@ -39,6 +39,17 @@ module uvhs_gbus_host_wrapper (
     output wire [`CONFIG_DIFFTEST_HOST_AXIS_BYTES-1:0] difftest_from_host_axis_tkeep,
     output wire        difftest_from_host_axis_tlast,
 
+`ifdef UVHS_VUART_ENABLE
+    // Optional passthrough for 0x4000..0x4FFF sharing U_GBUS_GENERALBD (instance 0).
+    output wire        ext_gbd_wr_en,
+    output wire [15:0] ext_gbd_wr_addr,
+    output wire [31:0] ext_gbd_wdata,
+    output wire        ext_gbd_rd_en,
+    output wire [15:0] ext_gbd_rd_addr,
+    input  wire [31:0] ext_gbd_rdata,
+    input  wire        ext_gbd_rdata_vld,
+`endif
+
     // DiffTest configuration AXI-Lite into FpgaTop HostConfigBar (ref_clk domain).
     output wire [31:0] difftest_cfg_axilite_awaddr,
     output wire        difftest_cfg_axilite_awvalid,
@@ -75,9 +86,7 @@ module uvhs_gbus_host_wrapper (
   wire [31:0] gbus_cfg_rdata;
   wire        gbus_cfg_rdata_vld;
   wire        gbus_cfg_wr_in_window  = (gbus_cfg_wr_addr >= 16'h1000);
-  wire        gbus_cfg_rd_in_window  = (gbus_cfg_rd_addr >= 16'h1000);
   wire [15:0] gbus_cfg_local_wr_addr = gbus_cfg_wr_addr - 16'h1000;
-  wire [15:0] gbus_cfg_local_rd_addr = gbus_cfg_rd_addr - 16'h1000;
   wire [31:0] gbus_c2h_cfg_rdata;
   wire        gbus_c2h_cfg_rdata_vld;
   wire [31:0] gbus_axil_cfg_rdata;
@@ -112,16 +121,118 @@ module uvhs_gbus_host_wrapper (
   wire gbus_c2h_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
       ((gbus_cfg_local_wr_addr == 16'h1204) ||
        (gbus_cfg_local_wr_addr == 16'h123c));
+  wire gbus_axil_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
+      (gbus_cfg_local_wr_addr[1:0] == 2'b00) &&
+      (gbus_cfg_local_wr_addr <= 16'h003c);
+
+`ifdef UVHS_VUART_ENABLE
+  assign ext_gbd_wr_en   = gbus_cfg_wr_en && (gbus_cfg_wr_addr[15:12] == 4'h4);
+  assign ext_gbd_wr_addr = gbus_cfg_wr_addr;
+  assign ext_gbd_wdata   = gbus_cfg_wdata;
+
+  // Strict 64-entry in-order read serializer across HostConfigBar (CDC), C2H,
+  // and vUART0 so concurrent fpga-gbus-relay + uvhs_vuartd reads never reorder.
+  localparam [1:0] RD_TGT_AXIL = 2'd0;
+  localparam [1:0] RD_TGT_C2H  = 2'd1;
+  localparam [1:0] RD_TGT_EXT  = 2'd2;
+
+  reg [15:0] gbd_rdq_addr [0:63];
+  reg [6:0]  gbd_rdq_wptr, gbd_rdq_rptr;
+  wire       gbd_rdq_empty = (gbd_rdq_wptr == gbd_rdq_rptr);
+  wire       gbd_rdq_full  = (gbd_rdq_wptr[6] != gbd_rdq_rptr[6]) &&
+                             (gbd_rdq_wptr[5:0] == gbd_rdq_rptr[5:0]);
+  wire [15:0] gbd_rdq_head       = gbd_rdq_addr[gbd_rdq_rptr[5:0]];
+  wire        gbd_rdq_in_win     = (gbd_rdq_head >= 16'h1000);
+  wire [15:0] gbd_rdq_local_head = gbd_rdq_head - 16'h1000;
+
+  reg        gbd_rd_pending;
+  reg [1:0]  gbd_rd_tgt;
+  reg        gbus_axil_cfg_rd_en;
+  reg        gbus_c2h_cfg_rd_en;
+  reg        ext_gbd_rd_en_r;
+  reg [15:0] gbd_rd_addr_r;
+  reg [15:0] gbus_cfg_local_rd_addr;
+  reg [31:0] gbus_cfg_rdata_r;
+  reg        gbus_cfg_rdata_vld_r;
+
+  assign gbus_cfg_rdata     = gbus_cfg_rdata_r;
+  assign gbus_cfg_rdata_vld = gbus_cfg_rdata_vld_r;
+  assign ext_gbd_rd_en      = ext_gbd_rd_en_r;
+  assign ext_gbd_rd_addr    = gbd_rd_addr_r;
+
+  wire gbd_sel_rsp_vld  = (gbd_rd_tgt == RD_TGT_AXIL) ? gbus_axil_cfg_rdata_vld :
+                          (gbd_rd_tgt == RD_TGT_C2H)  ? gbus_c2h_cfg_rdata_vld  :
+                                                        ext_gbd_rdata_vld;
+  wire [31:0] gbd_sel_rsp_data = (gbd_rd_tgt == RD_TGT_AXIL) ? gbus_axil_cfg_rdata :
+                                 (gbd_rd_tgt == RD_TGT_C2H)  ? gbus_c2h_cfg_rdata  :
+                                                               ext_gbd_rdata;
+
+  always @(posedge gbus_host_clk or negedge host_rstn) begin
+    if (!host_rstn) begin
+      gbd_rdq_wptr           <= 7'd0;
+      gbd_rdq_rptr           <= 7'd0;
+      gbd_rd_pending         <= 1'b0;
+      gbd_rd_tgt             <= RD_TGT_AXIL;
+      gbus_axil_cfg_rd_en    <= 1'b0;
+      gbus_c2h_cfg_rd_en     <= 1'b0;
+      ext_gbd_rd_en_r        <= 1'b0;
+      gbd_rd_addr_r          <= 16'd0;
+      gbus_cfg_local_rd_addr <= 16'd0;
+      gbus_cfg_rdata_r       <= 32'd0;
+      gbus_cfg_rdata_vld_r   <= 1'b0;
+    end else begin
+      gbus_axil_cfg_rd_en    <= 1'b0;
+      gbus_c2h_cfg_rd_en     <= 1'b0;
+      ext_gbd_rd_en_r        <= 1'b0;
+      gbus_cfg_rdata_vld_r   <= 1'b0;
+
+      if (gbus_cfg_rd_en && !gbd_rdq_full) begin
+        gbd_rdq_addr[gbd_rdq_wptr[5:0]] <= gbus_cfg_rd_addr;
+        gbd_rdq_wptr                    <= gbd_rdq_wptr + 7'd1;
+      end
+
+      if (gbd_rd_pending) begin
+        if (gbd_sel_rsp_vld) begin
+          gbus_cfg_rdata_r     <= gbd_sel_rsp_data;
+          gbus_cfg_rdata_vld_r <= 1'b1;
+          gbd_rd_pending       <= 1'b0;
+        end
+      end else if (!gbd_rdq_empty) begin
+        gbd_rdq_rptr           <= gbd_rdq_rptr + 7'd1;
+        gbd_rd_addr_r          <= gbd_rdq_head;
+        gbus_cfg_local_rd_addr <= gbd_rdq_local_head;
+        if (gbd_rdq_head[15:12] == 4'h4) begin
+          ext_gbd_rd_en_r      <= 1'b1;
+          gbd_rd_tgt           <= RD_TGT_EXT;
+          gbd_rd_pending       <= 1'b1;
+        end else if (gbd_rdq_in_win && (gbd_rdq_local_head[1:0] == 2'b00) &&
+                     (gbd_rdq_local_head >= 16'h1200) && (gbd_rdq_local_head <= 16'h1254)) begin
+          gbus_c2h_cfg_rd_en   <= 1'b1;
+          gbd_rd_tgt           <= RD_TGT_C2H;
+          gbd_rd_pending       <= 1'b1;
+        end else if (gbd_rdq_in_win && (gbd_rdq_local_head[1:0] == 2'b00) &&
+                     (gbd_rdq_local_head <= 16'h003c)) begin
+          gbus_axil_cfg_rd_en  <= 1'b1;
+          gbd_rd_tgt           <= RD_TGT_AXIL;
+          gbd_rd_pending       <= 1'b1;
+        end else begin
+          gbus_cfg_rdata_r     <= 32'd0;
+          gbus_cfg_rdata_vld_r <= 1'b1;
+        end
+      end
+    end
+  end
+`else
+  wire        gbus_cfg_rd_in_window  = (gbus_cfg_rd_addr >= 16'h1000);
+  wire [15:0] gbus_cfg_local_rd_addr = gbus_cfg_rd_addr - 16'h1000;
   wire gbus_c2h_cfg_rd_en = gbus_cfg_rd_en && gbus_cfg_rd_in_window &&
       (gbus_cfg_local_rd_addr[1:0] == 2'b00) &&
       (gbus_cfg_local_rd_addr >= 16'h1200) &&
       (gbus_cfg_local_rd_addr <= 16'h1254);
-  wire gbus_axil_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
-      (gbus_cfg_local_wr_addr[1:0] == 2'b00) &&
-      (gbus_cfg_local_wr_addr <= 16'h003c);
   wire gbus_axil_cfg_rd_en = gbus_cfg_rd_en && gbus_cfg_rd_in_window &&
       (gbus_cfg_local_rd_addr[1:0] == 2'b00) &&
       (gbus_cfg_local_rd_addr <= 16'h003c);
+`endif
 
   uvhs_gbus_c2h_dma #(
       .AXIS_DATA_WIDTH   (`CONFIG_DIFFTEST_HOST_AXIS_WIDTH),
@@ -196,8 +307,10 @@ module uvhs_gbus_host_wrapper (
   );
   assign gbus_axilite_awprot = 3'b0;
   assign gbus_axilite_arprot = 3'b0;
+`ifndef UVHS_VUART_ENABLE
   assign gbus_cfg_rdata     = gbus_axil_cfg_rdata_vld ? gbus_axil_cfg_rdata : gbus_c2h_cfg_rdata;
   assign gbus_cfg_rdata_vld = gbus_axil_cfg_rdata_vld | gbus_c2h_cfg_rdata_vld;
+`endif
 
   generalBD U_GBUS_GENERALBD (
       .i_clk        (gbus_host_clk),
