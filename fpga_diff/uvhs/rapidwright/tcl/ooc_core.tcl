@@ -40,15 +40,21 @@ file mkdir $out_dir
 cd $out_dir
 
 open_checkpoint $in_dcp
+set is_versal [string match -nocase "versal*" [get_property -quiet ARCHITECTURE [get_property -quiet PART [current_design]]]]
 ooc_stage open_checkpoint
 
 set bad_filter {REF_NAME =~ *IBUF* || REF_NAME =~ *OBUF* || IS_BLACKBOX}
 if {!$allow_internal_bufg} {
     append bad_filter { || REF_NAME =~ BUFG*}
 }
+if {$is_versal} {
+    # Vivado 2024.2 otherwise inserts dummy PS9 cells during OOC implementation.
+    set_param project.enablePSWizardInsertion 0
+    append bad_filter { || REF_NAME =~ PS9* || REF_NAME =~ *ps_wizard*}
+}
 set bad_cells [get_cells -hier -quiet -filter $bad_filter]
 if {[llength $bad_cells] > 0} {
-    error "OOC boundary check failed (unexpected IO/BUFG/blackbox cells): [lrange $bad_cells 0 9]"
+    error "OOC boundary check failed (unexpected IO/BUFG/PS/blackbox cells): [lrange $bad_cells 0 9]"
 }
 
 set pb [create_pblock core_box]

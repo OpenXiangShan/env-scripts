@@ -4,6 +4,7 @@ import com.xilinx.rapidwright.edif.*;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
  * Device-generic physical stitching and cross-SLR relocation engine for
@@ -20,6 +21,7 @@ import java.util.*;
  * post-route physical fidelity while loading only the routed checkpoint.
  */
 public class RelocateStitch {
+    private static final Pattern CR_NAME_PATTERN = Pattern.compile("^(S\\d+)?X(\\d+)Y(\\d+)$");
     private static long lastNs = System.nanoTime();
 
     private static void step(String msg) {
@@ -49,31 +51,63 @@ public class RelocateStitch {
         return xorH ^ Long.rotateLeft(sumH, 17);
     }
 
-    private record SlrGeometry(int id, String name, int minRow, int maxRow, int minCrY, int maxCrY) {}
+    private record SlrGeometry(int id, String name, int minRow, int maxRow, int minCol, int minCrY, int maxCrY) {}
+
+    private static boolean emptyClockRegion(ClockRegion cr) {
+        return cr == null || cr.getSLR() == null || cr.getUpperLeft() == null || cr.getLowerRight() == null;
+    }
 
     private static Map<Integer, SlrGeometry> inspectDeviceSlrs(Device dev) {
         Map<Integer, int[]> agg = new TreeMap<>();
         for (ClockRegion[] row : dev.getClockRegions()) {
             for (ClockRegion cr : row) {
-                if (cr == null || cr.getSLR() == null) continue;
+                if (emptyClockRegion(cr)) continue;
                 int id = cr.getSLR().getId();
                 int[] b = agg.computeIfAbsent(id, k -> new int[]{
-                    Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE
+                    Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE,
+                    Integer.MAX_VALUE, Integer.MIN_VALUE
                 });
                 b[0] = Math.min(b[0], cr.getUpperLeft().getRow());
                 b[1] = Math.max(b[1], cr.getLowerRight().getRow());
-                b[2] = Math.min(b[2], cr.getRow());
-                b[3] = Math.max(b[3], cr.getRow());
+                b[2] = Math.min(b[2], cr.getUpperLeft().getColumn());
+                b[3] = Math.min(b[3], cr.getRow());
+                b[4] = Math.max(b[4], cr.getRow());
             }
         }
         Map<Integer, SlrGeometry> out = new TreeMap<>();
         for (SLR slr : dev.getSLRs()) {
             int[] b = agg.get(slr.getId());
             if (b != null) {
-                out.put(slr.getId(), new SlrGeometry(slr.getId(), slr.getName(), b[0], b[1], b[2], b[3]));
+                out.put(slr.getId(), new SlrGeometry(slr.getId(), slr.getName(), b[0], b[1], b[2], b[3], b[4]));
             }
         }
         return out;
+    }
+
+    private static String formatPblock(int minCrX, int minCrY, int maxCrX, int maxCrY) {
+        return String.format("CLOCKREGION_X%dY%d:CLOCKREGION_X%dY%d", minCrX, minCrY, maxCrX, maxCrY);
+    }
+
+    private static String formatPblock(Collection<ClockRegion> regions) {
+        // Versal names use SLR-local axes, which can run opposite to the global grid.
+        Map<String, int[]> bounds = new TreeMap<>();
+        for (ClockRegion cr : regions) {
+            var m = CR_NAME_PATTERN.matcher(cr.getName());
+            check(m.matches(), "Unexpected Versal clock region: " + cr.getName());
+            String slr = Objects.requireNonNullElse(m.group(1), "");
+            int x = Integer.parseInt(m.group(2));
+            int y = Integer.parseInt(m.group(3));
+            int[] b = bounds.computeIfAbsent(slr, k -> new int[]{x, y, x, y});
+            b[0] = Math.min(b[0], x);
+            b[1] = Math.min(b[1], y);
+            b[2] = Math.max(b[2], x);
+            b[3] = Math.max(b[3], y);
+        }
+        check(!bounds.isEmpty(), "No clock regions in target pblock");
+        StringJoiner ranges = new StringJoiner(",");
+        bounds.forEach((slr, b) -> ranges.add(String.format("CLOCKREGION_%sX%dY%d:CLOCKREGION_%sX%dY%d",
+            slr, b[0], b[1], slr, b[2], b[3])));
+        return ranges.toString();
     }
 
     private static final class CoreBounds {
@@ -83,6 +117,7 @@ public class RelocateStitch {
         int maxCrX = Integer.MIN_VALUE;
         int minCrY = Integer.MAX_VALUE;
         int maxCrY = Integer.MIN_VALUE;
+        final Set<ClockRegion> clockRegions = new HashSet<>();
         final Set<Integer> slrIds = new TreeSet<>();
     }
 
@@ -124,7 +159,7 @@ public class RelocateStitch {
             cb.minRow = Math.min(cb.minRow, t.getRow());
             cb.maxRow = Math.max(cb.maxRow, t.getRow());
             ClockRegion cr = si.getSite().getClockRegion();
-            if (cr != null) {
+            if (cr != null && cb.clockRegions.add(cr)) {
                 cb.minCrX = Math.min(cb.minCrX, cr.getColumn());
                 cb.maxCrX = Math.max(cb.maxCrX, cr.getColumn());
                 cb.minCrY = Math.min(cb.minCrY, cr.getRow());
@@ -185,7 +220,7 @@ public class RelocateStitch {
         return null;
     }
 
-    private static void resolveTargetGeometry(InstanceSpec spec, CoreBounds src, Map<Integer, SlrGeometry> slrs) {
+    private static void resolveTargetGeometry(Device dev, InstanceSpec spec, CoreBounds src, Map<Integer, SlrGeometry> slrs) {
         String raw = spec.targetSpec.toUpperCase(Locale.ROOT);
         if (raw.equals("SAME")) {
             spec.deltaRow = 0;
@@ -204,6 +239,10 @@ public class RelocateStitch {
             SlrGeometry dstSlr = slrs.get(targetId);
             check(srcSlr != null && dstSlr != null,
                 "Unknown SLR id for device: src=" + srcId + " dst=" + targetId + " available=" + slrs.keySet());
+            if (targetId != srcId && (dev.getArchitecture() == FamilyType.VERSAL || dstSlr.minCol() != srcSlr.minCol())) {
+                throw new IllegalStateException("Cross-SLR pure translation is unsupported on mirrored/2D SLR layouts "
+                    + "such as VP1902; use cross-FPGA SAME or intra-SLR DROW=<±120*k>");
+            }
             spec.deltaRow = dstSlr.minRow - srcSlr.minRow;
             int dCrY = dstSlr.minCrY - srcSlr.minCrY;
             spec.dstMinRow = src.minRow + spec.deltaRow;
@@ -222,10 +261,6 @@ public class RelocateStitch {
             spec.dstMaxCrY = Integer.MIN_VALUE;
         } else {
             throw new IllegalArgumentException("Unsupported target spec (expected SAME, SLRn, or DROW=<int>): " + spec.targetSpec);
-        }
-        if (spec.dstMinCrX <= spec.dstMaxCrX) {
-            spec.pblockRange = String.format("CLOCKREGION_X%dY%d:CLOCKREGION_X%dY%d",
-                spec.dstMinCrX, spec.dstMinCrY, spec.dstMaxCrX, spec.dstMaxCrY);
         }
     }
 
@@ -300,8 +335,11 @@ public class RelocateStitch {
         Map<String, String> parent = parentNetNames(core);
         Set<String> edge = collectBoundaryAndBufgNets(core, parent);
         CoreBounds cb = measureCoreBounds(core, parent, edge);
-        System.out.printf("CORE_BOUNDS device=%s slrs=%s rows=%d..%d cr=X%dY%d:X%dY%d sites=%d cells=%d%n",
-            dev.getName(), cb.slrIds, cb.minRow, cb.maxRow, cb.minCrX, cb.minCrY, cb.maxCrX, cb.maxCrY,
+        boolean isVersal = dev.getArchitecture() == FamilyType.VERSAL;
+        String crRange = isVersal ? formatPblock(cb.clockRegions)
+            : String.format("X%dY%d:X%dY%d", cb.minCrX, cb.minCrY, cb.maxCrX, cb.maxCrY);
+        System.out.printf("CORE_BOUNDS device=%s slrs=%s rows=%d..%d cr=%s sites=%d cells=%d%n",
+            dev.getName(), cb.slrIds, cb.minRow, cb.maxRow, crRange,
             core.getSiteInsts().size(), core.getCells().size());
         if (cb.slrIds.size() != 1) {
             System.out.println("RELOC_CHECK multi-SLR core: only SAME (dRow=0) cross-FPGA reuse applies");
@@ -309,8 +347,35 @@ public class RelocateStitch {
         }
         int srcId = cb.slrIds.iterator().next();
         SlrGeometry srcSlr = slrs.get(srcId);
-        for (SlrGeometry dstSlr : slrs.values()) {
-            int dr = dstSlr.minRow - srcSlr.minRow;
+        record Candidate(String label, int dRow, String pblock) {}
+        List<Candidate> candidates = new ArrayList<>();
+        if (isVersal) {
+            ClockRegion[][] grid = dev.getClockRegions();
+            ClockRegion src = grid[cb.minCrY][cb.minCrX];
+            int height = cb.maxCrY - cb.minCrY + 1;
+            for (int y = srcSlr.minCrY; y + height - 1 <= srcSlr.maxCrY; y++) {
+                int lastY = y + height - 1;
+                ClockRegion dst = grid[y][cb.minCrX];
+                if (emptyClockRegion(src) || emptyClockRegion(dst) || emptyClockRegion(grid[y][cb.maxCrX])
+                    || emptyClockRegion(grid[lastY][cb.minCrX]) || emptyClockRegion(grid[lastY][cb.maxCrX])) continue;
+                int dr = dst.getUpperLeft().getRow() - src.getUpperLeft().getRow();
+                List<ClockRegion> band = new ArrayList<>();
+                for (int r = y; r <= lastY; r++) {
+                    for (int c = cb.minCrX; c <= cb.maxCrX; c++) {
+                        if (!emptyClockRegion(grid[r][c])) band.add(grid[r][c]);
+                    }
+                }
+                candidates.add(new Candidate("intra-SLR", dr, formatPblock(band)));
+            }
+        } else {
+            for (SlrGeometry dstSlr : slrs.values()) {
+                int dCrY = dstSlr.minCrY - srcSlr.minCrY;
+                candidates.add(new Candidate(dstSlr.name, dstSlr.minRow - srcSlr.minRow,
+                    formatPblock(cb.minCrX, cb.minCrY + dCrY, cb.maxCrX, cb.maxCrY + dCrY)));
+            }
+        }
+        for (Candidate candidate : candidates) {
+            int dr = candidate.dRow();
             int siteOk = 0, siteBad = 0;
             for (SiteInst si : core.getSiteInsts()) {
                 Site srcSite = si.getSite();
@@ -343,9 +408,8 @@ public class RelocateStitch {
                     }
                 }
             }
-            int dCrY = dstSlr.minCrY - srcSlr.minCrY;
-            System.out.printf("RELOC_CHECK %s(dRow=%+d,pblock=CLOCKREGION_X%dY%d:CLOCKREGION_X%dY%d): sites=%d/%d(bad=%d) pips=%d/%d(bad=%d)%n",
-                dstSlr.name, dr, cb.minCrX, cb.minCrY + dCrY, cb.maxCrX, cb.maxCrY + dCrY,
+            System.out.printf("RELOC_CHECK %s(dRow=%+d,pblock=%s): sites=%d/%d(bad=%d) pips=%d/%d(bad=%d)%n",
+                candidate.label(), dr, candidate.pblock(),
                 siteOk, siteOk + siteBad, siteBad, pipOk, pipOk + pipBad, pipBad);
         }
     }
@@ -362,7 +426,7 @@ public class RelocateStitch {
         Map<String, String> parent = parentNetNames(core);
         Set<String> edge = collectBoundaryAndBufgNets(core, parent);
         CoreBounds srcBounds = measureCoreBounds(core, parent, edge);
-        resolveTargetGeometry(spec, srcBounds, slrs);
+        resolveTargetGeometry(dev, spec, srcBounds, slrs);
         int dRow = spec.deltaRow;
 
         // 1. Strip OOC-only XDC and HD.* properties so relocated cores never inherit source-SLR anchors.
@@ -394,6 +458,8 @@ public class RelocateStitch {
         }
         int sitePipBefore = 0, sitePipAfter = 0;
         boolean inferCrBounds = (spec.dstMinCrX > spec.dstMaxCrX);
+        boolean isVersal = dev.getArchitecture() == FamilyType.VERSAL;
+        Set<ClockRegion> dstClockRegions = new HashSet<>();
         for (SiteInst si : siteInsts) {
             sitePipBefore += si.getUsedSitePIPs().size();
             Site dstSite = translateSite(dev, si.getSite(), dRow);
@@ -408,6 +474,7 @@ public class RelocateStitch {
                 "SiteInst row out of target band: " + si.getSiteName() + " row=" + row);
             ClockRegion cr = si.getSite().getClockRegion();
             if (cr != null) {
+                if (isVersal) dstClockRegions.add(cr);
                 if (inferCrBounds) {
                     spec.dstMinCrX = Math.min(spec.dstMinCrX, cr.getColumn());
                     spec.dstMaxCrX = Math.max(spec.dstMaxCrX, cr.getColumn());
@@ -420,30 +487,38 @@ public class RelocateStitch {
                 }
             }
         }
-        if (inferCrBounds) {
-            spec.pblockRange = String.format("CLOCKREGION_X%dY%d:CLOCKREGION_X%dY%d",
-                spec.dstMinCrX, spec.dstMinCrY, spec.dstMaxCrX, spec.dstMaxCrY);
-        }
+        spec.pblockRange = isVersal ? formatPblock(dstClockRegions)
+            : formatPblock(spec.dstMinCrX, spec.dstMinCrY, spec.dstMaxCrX, spec.dstMaxCrY);
         check(sitePipBefore == sitePipAfter, "SitePIP count changed during relocation: " + sitePipBefore + " -> " + sitePipAfter);
         spec.siteCount = siteInsts.size();
         spec.usedSitePipCount = sitePipAfter;
 
-        // 3. Relocate BELAttrs / SiteConfigs if present.
+        // 3. Drop BELAttrs on nets unrouted in step 5 before translating their sites.
         Map<Site, SiteConfig> belAttrs = core.getBELAttrs();
         if (belAttrs != null && !belAttrs.isEmpty()) {
             record SavedAttr(Net net, Site dstSite, SiteTypeEnum siteType, BEL dstBel, String name, String val) {}
             List<SavedAttr> relocated = new ArrayList<>();
+            boolean dropped = false;
             for (SiteConfig sc : belAttrs.values()) {
-                Site dstSite = translateSite(dev, sc.getSite(), dRow);
+                Site dstSite = null;
                 for (Map.Entry<BEL, Map<String, BELAttr>> e : sc.getBELAttributes().entrySet()) {
-                    BEL dstBel = dstSite.getBEL(e.getKey().getName());
-                    check(dstBel != null, "Missing translated BEL " + e.getKey().getName() + " at " + dstSite);
+                    BEL dstBel = null;
                     for (BELAttr attr : e.getValue().values()) {
-                        relocated.add(new SavedAttr(attr.getNet(), dstSite, sc.getSiteTypeEnum(), dstBel, attr.getName(), attr.getValue()));
+                        Net net = attr.getNet();
+                        if (net != null && !net.isStaticNet() && isExcludedCoreNet(net, edge, parent)) {
+                            dropped = true;
+                            continue;
+                        }
+                        if (dstSite == null) dstSite = translateSite(dev, sc.getSite(), dRow);
+                        if (dstBel == null) {
+                            dstBel = dstSite.getBEL(e.getKey().getName());
+                            check(dstBel != null, "Missing translated BEL " + e.getKey().getName() + " at " + dstSite);
+                        }
+                        relocated.add(new SavedAttr(net, dstSite, sc.getSiteTypeEnum(), dstBel, attr.getName(), attr.getValue()));
                     }
                 }
             }
-            if (dRow != 0) {
+            if (dRow != 0 || dropped) {
                 belAttrs.clear();
                 for (SavedAttr a : relocated) {
                     core.addBELAttr(a.net(), a.dstSite(), a.siteType(), a.dstBel(), a.name(), a.val());

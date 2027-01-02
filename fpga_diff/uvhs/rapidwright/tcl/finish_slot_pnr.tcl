@@ -65,6 +65,8 @@ cd $run_dir
 
 # 1. Load UVHS vendor/probe IPs from before_link.tcl, omitting populated core blackboxes.
 set_part $part
+set is_versal [string match -nocase "versal*" [get_property -quiet ARCHITECTURE [lindex [get_parts -quiet $part] 0]]]
+set platform_name [expr {$is_versal ? "V1" : "U2.2"}]
 set FILE_DIR $file_dir
 set bl_path [file join $file_dir before_link.tcl]
 if {![file isfile $bl_path]} {
@@ -136,7 +138,6 @@ proc check_core_locks {lbl max_net_drop} {
 
 # 2. Apply UVHS after_link (wires UHD/SLA probes via uv_conn_probe_ip.tcl), preOpt, and user hooks.
 set compile_mode performance
-set platform_name U2.2
 foreach var {hw_ip_underclocked_ratio hw_ip_gty_lvds_underclocked_ratio hw_ip_h1_gty_underclocked_ratio} {
     set $var 2
 }
@@ -245,7 +246,11 @@ if {[file isfile [file join $file_dir list_before_place.tcl]]} {
 }
 pnr_stage preplace
 
-place_design -directive SSI_BalanceSLRs
+if {$is_versal} {
+    place_design -directive Explore -net_delay_weight low -subdirective {Floorplan.BalancedSLR.high}
+} else {
+    place_design -directive SSI_BalanceSLRs
+}
 pnr_stage place
 if {[file isfile [file join $file_dir after_placed_phys.tcl]]} {
     source [file join $file_dir after_placed_phys.tcl]
@@ -350,6 +355,8 @@ puts "RAPIDWRIGHT_PNR_TIMING fpga=$current_fpga WNS=$wns WHS=$whs setup_fail=[ll
 
 # Invalidate stale bitstream-derived outputs before saving the new routed checkpoint.
 file delete -force bitstream/pnr.bit bitstream/pnr.bin bitstream/pnr.ll bitstream/pnr.loc bitstream/pnr_io.txt
+file delete -force bitstream/pnr.pdi bitstream/pnr.ll.gz bitstream/pnr.bif \
+    {*}[glob -nocomplain bitstream/pnr_*.rcdo bitstream/pnr_*.rnpi bitstream/pnr_*_sync_offsets.txt]
 
 write_checkpoint -force bitstream/pnr_routed.dcp
 write_edif -force bitstream/pnr_routed.edf
@@ -361,12 +368,22 @@ if {[llength $hfail] > 0} {
 }
 
 if {!$skip_bitstream} {
-    set_property CONFIG_MODE S_SELECTMAP [current_design]
-    set_property BITSTREAM.GENERAL.FORCEALLGSCMC FALSE [current_design]
-    set_property BITSTREAM.CONFIG.PERSIST YES [current_design]
-    report_drc -ruledecks bitstream_checks -file drc.rpt
-    write_bitstream -force -logic_location_file bitstream/pnr.bit -bin_file
-    pnr_stage write_bit
+    if {$is_versal} {
+        report_drc -ruledecks bitstream_checks -file drc.rpt
+        write_device_image -force -logic_location_file bitstream/pnr.pdi
+        if {![file isfile bitstream/pnr.ll]} {
+            error "write_device_image did not produce bitstream/pnr.ll"
+        }
+        exec gzip -f bitstream/pnr.ll
+        pnr_stage write_pdi
+    } else {
+        set_property CONFIG_MODE S_SELECTMAP [current_design]
+        set_property BITSTREAM.GENERAL.FORCEALLGSCMC FALSE [current_design]
+        set_property BITSTREAM.CONFIG.PERSIST YES [current_design]
+        report_drc -ruledecks bitstream_checks -file drc.rpt
+        write_bitstream -force -logic_location_file bitstream/pnr.bit -bin_file
+        pnr_stage write_bit
+    }
 
     set pregen_tbc [file join $file_dir vivado Script pnr_tbc pregenRtdb.tbc]
     if {[file isfile $pregen_tbc]} {

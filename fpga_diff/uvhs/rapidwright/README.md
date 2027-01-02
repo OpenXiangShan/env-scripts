@@ -1,9 +1,29 @@
-# RapidWright core reuse for UVHS (VU19P)
+# RapidWright core reuse for UVHS
 
 Implement an out-of-context (OOC) core once and populate matching blackbox
 sockets across FPGA slots or SLRs. The opt-in targets in `rapidwright.mk` use
 upstream RapidWright and Vivado. Run these examples from `env-scripts/fpga_diff`
 with absolute paths for the project (`$project`) and output root (`$out`).
+
+## VP1902 (UVHS-2)
+
+The examples below default to VU19P (`U2`). For VP1902, run `export UVHS_PLATFORM=VP1902`
+before the workflow to select `xcvp1902-vsva6865-2MP-e-S` and `V1` signoff.
+Pass `DIFFTEST_HOSTIF=GBUS` to `make uvhs` (VP1902 rejects XDMA) and use your
+target VP1902 slot (default `B0.F3` / `MOD_b0_f3`) in place of `B0.F2` / `MOD_b0_f2`.
+Use `SAME` across FPGA slots or `DROW=±120*k` within one SLR. The mirrored 2×2
+layout prevents pure translation across SLRs. Check each candidate band with
+`uvhs_rapidwright_check_reloc` and use only offsets with zero bad sites and PIPs.
+If a −120 row shift fits, replace the VU19P stitch command with:
+
+```bash
+make uvhs_rapidwright_stitch RAPIDWRIGHT_INSTS="$lane0:SAME $lane1:DROW=-120"
+```
+
+Use the reported SLR-prefixed Pblock ranges for `RAPIDWRIGHT_SLOT_CORES`.
+Versal OOC disables dummy PS9 insertion; PnR writes `pnr.pdi` and `pnr.ll.gz`.
+V1 uses `uv_shell` for `tim_worker` and `rdb_gen`, then `uvhs2_shell` for reopen
+and offline queries. UHD/SLA probe unlocking is not hardware-verified on VP1902.
 
 ## Tools and OOC core
 
@@ -14,7 +34,7 @@ and extract offline device data. Set `RAPIDWRIGHT_VIVADO` to override Vivado.
 
 Supply a synthesized core and a hard Pblock. Use the constraints file for clocks,
 hold guardbands (`set_clock_uncertainty -hold`) and boundary anchors
-(`HD.PARTPIN_LOCS`, `HD.CLK_SRC`). Check the resulting sites and PIPs per SLR:
+(`HD.PARTPIN_LOCS`, `HD.CLK_SRC`). Check the resulting sites and PIPs:
 
 ```bash
 make uvhs_rapidwright_fetch
@@ -42,8 +62,8 @@ export RAPIDWRIGHT_STITCH_MANIFEST="$out/stitched_manifest.tsv"
 make uvhs_rapidwright_stitch RAPIDWRIGHT_INSTS="$lane0:SLR1 $lane1:SLR3"
 ```
 
-`SAME` (default) preserves coordinates across slots. `SLRn` translates a
-single-SLR core by the device's SLR pitch; `DROW=<int>` specifies a tile-row
+`SAME` (default) preserves coordinates across slots. On VU19P, `SLRn` translates
+a single-SLR core by the device's SLR pitch; `DROW=<int>` specifies a tile-row
 offset. `RAPIDWRIGHT_INIT_PATCHES` accepts `hierCellPath=INIT` entries for LUT
 constants such as hart IDs. Patches through shared ancestors are rejected.
 
@@ -71,7 +91,7 @@ make uvhs_rapidwright_audit RAPIDWRIGHT_ROUTED_DCP="$run/bitstream/pnr_routed.dc
 List each `BOARD.FPGA=run_dir` in `RAPIDWRIGHT_SIGNOFF_SLOTS`, separated by
 spaces. Signoff stages an isolated `hw.dat`, extracts timing (`fast_sign_off=0`),
 runs `tim_worker` and `genRtdb`, reopens `UV_INCR_SO_DB` to commit runtime data,
-and verifies `load_db` and queries with offline `rt_shell`.
+and verifies `load_db` and queries offline (`rt_shell` on U2).
 
 ```bash
 make uvhs_rapidwright_signoff RAPIDWRIGHT_SIGNOFF_PROJECT_DIR="$project" \

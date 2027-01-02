@@ -3,7 +3,7 @@
 # Usage:
 #   run_signoff.sh --project-dir <uvhs_work_dir> --work-dir <signoff_dir> \
 #     --slot <BOARD>.<FPGA>=<pnr_run_dir> [--slot ...] \
-#     [--strategy Strategy_uv_placer_balance_slrs] [--platform U2] \
+#     [--strategy Strategy_uv_placer_balance_slrs] [--platform U2|V1] \
 #     [--threads 8] [--parallel] [--resume-after-extract]
 
 set -euo pipefail
@@ -49,11 +49,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+[[ "$PLATFORM" == U2 || "$PLATFORM" == V1 ]] || die "--platform must be U2 or V1, got '$PLATFORM'"
 [[ -n "$PROJECT_DIR" && -n "$WORK_DIR" && ${#SLOTS[@]} -gt 0 ]] ||
     die "--project-dir, --work-dir, and at least one --slot <BOARD>.<FPGA>=<pnr_dir> are required"
 [[ -n "${UV_ROOT:-}" && -x "$UV_ROOT/bin/uv_shell" ]] ||
     die "UV_ROOT must point to a valid UVHS installation"
 UV_ROOT="$(cd "$UV_ROOT" && pwd -P)"
+SIGNOFF_SHELL="$UV_ROOT/bin/uv_shell"
+if [[ "$PLATFORM" == V1 ]]; then
+    # UVHS-2 still uses uv_shell for tim_worker and rdb_gen.
+    SIGNOFF_SHELL="$UV_ROOT/bin/uvhs2_shell"
+    [[ -x "$SIGNOFF_SHELL" ]] || die "V1 signoff requires $SIGNOFF_SHELL"
+fi
 
 VIVADO_BIN="${VIVADO_BIN:-${RAPIDWRIGHT_VIVADO:-${UV_XILINX_VIVADO:+${UV_XILINX_VIVADO}/bin/vivado}}}"
 [[ -n "$VIVADO_BIN" ]] || die "Set VIVADO_BIN, RAPIDWRIGHT_VIVADO, or UV_XILINX_VIVADO"
@@ -121,14 +128,23 @@ stage_slot() {
 
     mkdir -p "$SLOT_RUN/bitstream/timing" "$SLOT_RUN/Log"
     rm -f "$SLOT_TIMING/.reuse_extract.ok" "$SLOT_TIMING/.signoff.vivado.finish"
-    for f in pnr_routed.dcp pnr.bit pnr.bin pnr.loc pnr.ll pnr_io.txt; do
+    local files=(pnr_routed.dcp pnr.bit pnr.bin pnr.loc pnr.ll pnr_io.txt)
+    if [[ "$PLATFORM" == V1 ]]; then
+        files=(pnr_routed.dcp pnr.pdi pnr.loc pnr.ll.gz pnr_io.txt)
+        rm -f "$SLOT_RUN/bitstream/"{pnr.bit,pnr.bin,pnr.ll,pnr.bit.hash,pnr.bin.hash}
+    fi
+    for f in "${files[@]}"; do
         test -s "$pnr_dir/bitstream/$f"
         cp -p "$pnr_dir/bitstream/$f" "$SLOT_RUN/bitstream/$f"
     done
     if [[ -f "$pnr_dir/vivado.log" ]]; then
         cp -p "$pnr_dir/vivado.log" "$SLOT_RUN/Log/pnr_vivado.log"
     fi
-    (cd "$SLOT_RUN/bitstream" && sha256sum pnr.bit > pnr.bit.hash && sha256sum pnr.bin > pnr.bin.hash)
+    if [[ "$PLATFORM" == V1 ]]; then
+        (cd "$SLOT_RUN" && sha256sum bitstream/pnr.pdi > bitstream/pnr.pdi.hash)
+    else
+        (cd "$SLOT_RUN/bitstream" && sha256sum pnr.bit > pnr.bit.hash && sha256sum pnr.bin > pnr.bin.hash)
+    fi
 
     python3 - "$SLOT_RUN" "$SLOT_TIMING" <<'PY'
 import sys
@@ -238,13 +254,13 @@ TCL
 
 (
     cd "$SYS"
-    bash "$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check -s "$WORK_DIR/reopen_signoff.tcl" \
+    bash "$SIGNOFF_SHELL" -bypass_vivado_version_check -s "$WORK_DIR/reopen_signoff.tcl" \
         </dev/null >"$LOGS/reopen.log" 2>&1
     check_log "$LOGS/reopen.log"
     grep -Fq 'SIGNOFF_SYSTEM_COMMITTED' "$LOGS/reopen.log"
 )
 
-echo "=== 4. Offline rt_shell load_db and query verification ==="
+echo "=== 4. Offline runtime load_db and query verification ==="
 cat > "$WORK_DIR/query_offline.tcl" <<'TCL'
 load_db -db $::env(UVHS_SIGNOFF_DB)
 puts "=== QUERY CLOCK DEFAULT ==="
@@ -257,8 +273,13 @@ exit
 TCL
 
 mkdir -p "$WORK_DIR/offline_work"
-UVHS_SIGNOFF_DB="$SYS/hw.dat" bash "$UV_ROOT/bin/uv_shell" -rt_shell -d "$PLATFORM" -offline \
-    -workdir "$WORK_DIR/offline_work" -s "$WORK_DIR/query_offline.tcl" \
+if [[ "$PLATFORM" == V1 ]]; then
+    offline_args=(-t runtime -device "$PLATFORM" -offline -batch -work)
+else
+    offline_args=(-rt_shell -d "$PLATFORM" -offline -workdir)
+fi
+UVHS_SIGNOFF_DB="$SYS/hw.dat" bash "$SIGNOFF_SHELL" "${offline_args[@]}" \
+    "$WORK_DIR/offline_work" -s "$WORK_DIR/query_offline.tcl" \
     </dev/null >"$LOGS/query.log" 2>&1
 check_log "$LOGS/query.log"
 grep -Fq 'load db success' "$LOGS/query.log"
