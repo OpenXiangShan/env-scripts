@@ -111,6 +111,8 @@ Use `make uvhs ... UVHS_PNR_GEN_ONLY=1` for RapidWright script generation
 (`auto` keeps the balanced signoff directory and bypasses incremental PnR). Bitstream targets require a
 committed runtime database and `UVHS_BACKEND_SUCCESS` in `backend_run.log`.
 
+For opt-in VP1902 DFX and Abstract Shell builds, see [dfx/README.md](dfx/README.md).
+
 `uvhs_project` performs these steps:
 
 1. On VU19P, copies the vendor board template into an isolated work directory.
@@ -523,3 +525,4 @@ before the UVHS timing worker reads it.
 | `runtime/runtime_session.sh` | Process lifecycle and atomic command/result transport. |
 | `runtime/trigger.ini` | KMH rising-edge host trigger condition. |
 | `rapidwright/` | Opt-in RapidWright OOC core reuse, cross-SLR relocation, probe-aware shell PnR, and `fast_sign_off=0` signoff flow (see [rapidwright/README.md](rapidwright/README.md)). |
+| `dfx/` | VP1902 partitioned incremental PnR and full-image signoff. |

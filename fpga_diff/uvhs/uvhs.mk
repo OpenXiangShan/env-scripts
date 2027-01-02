@@ -417,3 +417,4 @@ uvhs_clean: check_project_name
 	rm -rf "$(UVHS_WORK_DIR)"
 
 include $(UVHS_ROOT_DIR)/uvhs/rapidwright/rapidwright.mk
+include $(UVHS_ROOT_DIR)/uvhs/dfx/dfx.mk
