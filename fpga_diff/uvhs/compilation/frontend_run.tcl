@@ -155,6 +155,17 @@ uvhs::import_ip uvw_axi4_to_ddr4 ./rtl/soc/uvw_axi4_to_ddr4.dcp \
     -clock_enable_pairs {ddr4ip_dut_axi_aclk ddr4ip_dut_axi_aclk_en 1} \
     {*}[uvhs::board::ddr_import_args]
 
+foreach bb_spec [split [string trim [uvhs::env_or_default UVHS_EXTRA_BLACKBOXES ""]]] {
+    if {$bb_spec eq ""} continue
+    set eq_idx [string first "=" $bb_spec]
+    if {$eq_idx <= 0 || $eq_idx >= [expr {[string length $bb_spec] - 1}]} {
+        error "invalid UVHS_EXTRA_BLACKBOXES entry (expected module=dcp_path): $bb_spec"
+    }
+    set bb_mod [string range $bb_spec 0 [expr {$eq_idx - 1}]]
+    set bb_dcp [string range $bb_spec [expr {$eq_idx + 1}] end]
+    uvhs::import_blackbox $bb_mod $bb_dcp
+}
+
 set filelist ./rtl/filelist.f
 if {![file exists $filelist]} {
     error "required UVHS RTL file list not found: $filelist"

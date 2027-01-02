@@ -47,6 +47,9 @@ UVHS_EXPORT_IP_JOBS := $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
 UVHS_CPU_FREQ_HZ ?=
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
+UVHS_EXTRA_BLACKBOXES ?=
+UVHS_PNR_GEN_ONLY ?= 0
+UVHS_BACKEND_SUCCESS_MARKER := $(if $(filter 1,$(UVHS_PNR_GEN_ONLY)),UVHS_PNR_GEN_SUCCESS,UVHS_BACKEND_SUCCESS)
 
 UVHS_DDR_RTL_INST := fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 UVHS_RUNTIME_LIB_DIR := $(UVHS_WORK_DIR)/.uvhs-runtime-lib
@@ -99,7 +102,9 @@ UVHS_FLOW_ENV = \
 	DIFFTEST_HOST_DEFINE="$(DIFFTEST_HOST_DEFINE)" \
 	UVHS_KEEP_FPGAS="$(UVHS_KEEP_FPGAS)" \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
-	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)"
+	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
+	UVHS_EXTRA_BLACKBOXES="$(UVHS_EXTRA_BLACKBOXES)" \
+	UVHS_PNR_GEN_ONLY="$(UVHS_PNR_GEN_ONLY)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
 	uvhs_frontend uvhs_backend uvhs_clean uvhs_write_bitstream \
@@ -220,7 +225,7 @@ uvhs_backend:
 		$(UVHS_FLOW_ENV) \
 		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
 		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" < /dev/null |& tee backend_run.log; \
-		grep -Fxq UVHS_BACKEND_SUCCESS backend_run.log'
+		grep -Fxq "$(UVHS_BACKEND_SUCCESS_MARKER)" backend_run.log'
 
 # The process that downloads the database must retain its runtime ownership.
 uvhs_write_bitstream:
@@ -339,3 +344,5 @@ uvhs_clean: check_project_name
 		{ echo "ERROR: stop the UVHS runtime before cleaning" >&2; exit 1; }
 	test -n "$(UVHS_WORK_DIR)"
 	rm -rf "$(UVHS_WORK_DIR)"
+
+include $(UVHS_ROOT_DIR)/uvhs/rapidwright/rapidwright.mk
