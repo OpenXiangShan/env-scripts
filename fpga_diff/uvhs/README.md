@@ -71,8 +71,8 @@ the runtime database.
 
 ### Compile and PnR defaults
 
-The scoped `preOpt` constraints always run. For the vendor thread and strategy
-settings, use `UVHS_PNR_MAX_THREADS=4 UVHS_PNR_BIT_THREADS=0 UVHS_PNR_STRATEGY=balanced`.
+The scoped `preOpt` constraints always run. To restore the vendor PnR baseline,
+set `UVHS_PNR_MAX_THREADS=4 UVHS_PNR_BIT_THREADS=0 UVHS_PNR_STRATEGY=balanced UVHS_PNR_INCR=off`.
 
 | Make variable | Default | Effect |
 | --- | --- | --- |
@@ -83,8 +83,32 @@ settings, use `UVHS_PNR_MAX_THREADS=4 UVHS_PNR_BIT_THREADS=0 UVHS_PNR_STRATEGY=b
 | `UVHS_PNR_EXPLORE` / `UVHS_PNR_FPGAS` | `1` / all | Enable exploration; optionally restrict PnR to space-separated slots such as `b0.f2`. |
 | `UVHS_PNR_DUMP_PRE_WR_BIT` / `UVHS_PNR_SKIP_UTIL` | `0` / `0` | Request a final checkpoint and route report, or skip the final packthru utilization report. |
 
+`UVHS_PNR_INCR=auto` seeds a VU19P cache on the first successful full build
+per slot. Promotion requires finite, nonnegative WNS and WHS, zero bitstream
+DRC errors and, when reported, complete routing. Subsequent runs validate
+metadata and SHA-256, reuse the same golden checkpoint, and allow Vivado to
+fall back to full PnR. VP1902 skips automatic native reuse (Rubik limitation).
+`UVHS_INCR_CACHE_DIR` defaults to `$(HOME)/.cache/fpga_diff/incr-anchors`;
+anchors are separated by CPU, `xdma` / `gbus` / `nodiff`, platform and slot.
+
+To replace a golden anchor explicitly, supply the measured signoff values.
+An explicit `UVHS_PNR_INCR_DCP` overrides cache selection and requires
+`UVHS_PNR_INCR_FPGA` on multi-FPGA builds. A manual DCP or non-`auto`
+`UVHS_PNR_INCR_MODE` (`RuntimeOptimized`, `TimingClosure`, `Quick`) requires
+a fresh, nonempty reuse report before placement.
+
+```sh
+cache="$HOME/.cache/fpga_diff/incr-anchors"
+python3 uvhs/compilation/anchor_manager.py promote --cache-dir "$cache" \
+  --design boom --config-tag xdma --platform vu19p --chip b0.f2 --tag golden \
+  --dcp /path/to/pnr_pre_wr_bit.dcp --vivado-version 2024.2 \
+  --wns 0.500 --whs 0.010 --drc-errors 0
+make uvhs CPU=boom CORE_DIR=/path/to/release/build UVHS_PNR_INCR_FPGA=b0.f2 \
+  UVHS_PNR_INCR_DCP="$cache/boom/xdma/vu19p/b0.f2/current/pre_wr_bit.dcp"
+```
+
 Use `make uvhs ... UVHS_PNR_GEN_ONLY=1` for RapidWright script generation
-(`auto` keeps the balanced signoff directory). Bitstream targets require a
+(`auto` keeps the balanced signoff directory and bypasses incremental PnR). Bitstream targets require a
 committed runtime database and `UVHS_BACKEND_SUCCESS` in `backend_run.log`.
 
 `uvhs_project` performs these steps:

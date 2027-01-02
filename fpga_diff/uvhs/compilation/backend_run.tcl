@@ -19,6 +19,10 @@ uvhs::env_bool UVHS_PNR_DUMP_PRE_WR_BIT 0
 uvhs::env_bool UVHS_PNR_SKIP_UTIL 0
 set pnr_gen_only [uvhs::env_bool UVHS_PNR_GEN_ONLY 0]
 set pnr_explore [uvhs::env_bool UVHS_PNR_EXPLORE 1]
+set pnr_incr [uvhs::env_or_default UVHS_PNR_INCR auto]
+if {$pnr_incr ni {auto off}} {
+    error "UVHS_PNR_INCR must be auto or off, got '$pnr_incr'"
+}
 
 set_option time.auto_clock_config true
 set_option time.group_io_logic false

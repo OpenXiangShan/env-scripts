@@ -170,7 +170,19 @@ apply_pnr_knobs() {
   [[ $bit_threads == 0 ]] || args+=(--bit-threads "$bit_threads")
   [[ ${UVHS_PNR_DUMP_PRE_WR_BIT:-0} == 1 ]] && args+=(--dump-pre-wr-bit)
   [[ ${UVHS_PNR_SKIP_UTIL:-0} == 1 ]] && args+=(--skip-util)
+  case ${UVHS_PNR_INCR:-auto} in
+    auto|off) ;;
+    *) echo "ERROR: UVHS_PNR_INCR must be auto or off" >&2; exit 1 ;;
+  esac
+  if [[ ${UVHS_PNR_GEN_ONLY:-0} != 1 ]]; then
+    if [[ -n ${UVHS_PNR_INCR_DCP:-} ]]; then
+      args+=(--incr-dcp "$UVHS_PNR_INCR_DCP" --incr-fpga "${UVHS_PNR_INCR_FPGA:-}")
+    elif [[ ${UVHS_PNR_INCR:-auto} == auto && -n ${UVHS_INCR_CACHE_DIR:-} ]]; then
+      args+=(--incr-cache-dir "$UVHS_INCR_CACHE_DIR")
+    fi
+  fi
   if (( ${#args[@]} )); then
+    args+=(--incr-mode "${UVHS_PNR_INCR_MODE:-auto}")
     python3 -B "$script_dir/patch_pnr_knobs.py" --pnr-dir "$pnr_dir" "${args[@]}"
   fi
 }
