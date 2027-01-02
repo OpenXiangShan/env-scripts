@@ -48,6 +48,23 @@ UVHS_CPU_FREQ_HZ ?=
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
 UVHS_EXTRA_BLACKBOXES ?=
+UVHS_FRONTEND_MAX_THREADS ?= 4
+UVHS_FRONTEND_MAX_PROCESSES ?= 16
+UVHS_PNR_MAX_THREADS ?= 8
+UVHS_PNR_MAX_PROCESSES ?= 8
+UVHS_PNR_BIT_THREADS ?= 8
+UVHS_PNR_STRATEGY ?= auto
+UVHS_PNR_EXPLORE ?= 1
+UVHS_PNR_FPGAS ?=
+UVHS_PNR_DUMP_PRE_WR_BIT ?= 0
+UVHS_PNR_SKIP_UTIL ?= 0
+UVHS_PNR_INCR ?= auto
+UVHS_INCR_CACHE_DIR ?= $(HOME)/.cache/fpga_diff/incr-anchors
+UVHS_INCR_CACHE_DIR_PATH := $(if $(strip $(UVHS_INCR_CACHE_DIR)),$(abspath $(UVHS_INCR_CACHE_DIR)))
+UVHS_PNR_INCR_DCP ?=
+UVHS_PNR_INCR_DCP_PATH := $(if $(strip $(UVHS_PNR_INCR_DCP)),$(abspath $(UVHS_PNR_INCR_DCP)))
+UVHS_PNR_INCR_MODE ?= auto
+UVHS_PNR_INCR_FPGA ?=
 UVHS_PNR_GEN_ONLY ?= 0
 UVHS_BACKEND_SUCCESS_MARKER := $(if $(filter 1,$(UVHS_PNR_GEN_ONLY)),UVHS_PNR_GEN_SUCCESS,UVHS_BACKEND_SUCCESS)
 
@@ -94,6 +111,7 @@ UVHS_TOOL_ENV = \
 UVHS_FLOW_ENV = \
 	$(UVHS_TOOL_ENV) \
 	UVHS_FLOW=1 \
+	CPU="$(CPU)" \
 	NO_DIFF="$(NO_DIFF)" \
 	UVHS_VP1902_GLOBAL_CLOCKS="$(UVHS_VP1902_GLOBAL_CLOCKS)" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
@@ -104,6 +122,21 @@ UVHS_FLOW_ENV = \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
 	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
 	UVHS_EXTRA_BLACKBOXES="$(UVHS_EXTRA_BLACKBOXES)" \
+	UVHS_FRONTEND_MAX_THREADS="$(UVHS_FRONTEND_MAX_THREADS)" \
+	UVHS_FRONTEND_MAX_PROCESSES="$(UVHS_FRONTEND_MAX_PROCESSES)" \
+	UVHS_PNR_MAX_THREADS="$(UVHS_PNR_MAX_THREADS)" \
+	UVHS_PNR_MAX_PROCESSES="$(UVHS_PNR_MAX_PROCESSES)" \
+	UVHS_PNR_BIT_THREADS="$(UVHS_PNR_BIT_THREADS)" \
+	UVHS_PNR_STRATEGY="$(UVHS_PNR_STRATEGY)" \
+	UVHS_PNR_EXPLORE="$(UVHS_PNR_EXPLORE)" \
+	UVHS_PNR_FPGAS="$(UVHS_PNR_FPGAS)" \
+	UVHS_PNR_DUMP_PRE_WR_BIT="$(UVHS_PNR_DUMP_PRE_WR_BIT)" \
+	UVHS_PNR_SKIP_UTIL="$(UVHS_PNR_SKIP_UTIL)" \
+	UVHS_PNR_INCR="$(UVHS_PNR_INCR)" \
+	UVHS_INCR_CACHE_DIR="$(UVHS_INCR_CACHE_DIR_PATH)" \
+	UVHS_PNR_INCR_DCP="$(UVHS_PNR_INCR_DCP_PATH)" \
+	UVHS_PNR_INCR_MODE="$(UVHS_PNR_INCR_MODE)" \
+	UVHS_PNR_INCR_FPGA="$(UVHS_PNR_INCR_FPGA)" \
 	UVHS_PNR_GEN_ONLY="$(UVHS_PNR_GEN_ONLY)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
@@ -137,6 +170,8 @@ uvhs_preflight: check_project_name
 			[[ -x "$$executable" ]] || { echo "ERROR: executable not found: $$executable" >&2; exit 1; }; \
 		done; \
 		for file in \
+			"$(UVHS_COMPILATION_DIR)/anchor_manager.py" \
+			"$(UVHS_COMPILATION_DIR)/patch_pnr_knobs.py" \
 			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
 			"$(UVHS_PLATFORM_DIR)/board.tcl" \
 			"$(UVHS_PLATFORM_DIR)/assemble.tcl" \
@@ -164,6 +199,9 @@ uvhs_preflight: check_project_name
 			for directory in "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
 				[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
 			done; \
+		fi; \
+		if [[ "$(UVHS_PNR_GEN_ONLY)" != 1 && -n "$(UVHS_PNR_INCR_DCP_PATH)" && ! -s "$(UVHS_PNR_INCR_DCP_PATH)" ]]; then \
+			echo "ERROR: missing or empty incremental DCP: $(UVHS_PNR_INCR_DCP_PATH)" >&2; exit 1; \
 		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
 			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
@@ -218,14 +256,34 @@ uvhs_frontend: uvhs_project
 uvhs: uvhs_frontend
 	$(MAKE) uvhs_backend
 
+define uvhs_require_backend
+	@test "$(UVHS_PNR_GEN_ONLY)" != 1 || { \
+		echo "ERROR: $@ cannot run with UVHS_PNR_GEN_ONLY=1" >&2; exit 1; \
+	}
+	@test -f "$(UVHS_WORK_DIR)/backend_run.log" && \
+		grep -Fxq UVHS_BACKEND_SUCCESS "$(UVHS_WORK_DIR)/backend_run.log" || { \
+		echo "ERROR: $@ requires UVHS_BACKEND_SUCCESS in backend_run.log" >&2; exit 1; \
+	}
+endef
+
+ifneq ($(UVHS_PNR_GEN_ONLY),1)
 uvhs_bitstream: uvhs
+endif
+uvhs_bitstream:
+	$(uvhs_require_backend)
 
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
 		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
 		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" < /dev/null |& tee backend_run.log; \
-		grep -Fxq "$(UVHS_BACKEND_SUCCESS_MARKER)" backend_run.log'
+		grep -Fxq "$(UVHS_BACKEND_SUCCESS_MARKER)" backend_run.log; \
+		if [[ "$(UVHS_PLATFORM)" == VU19P && "$(UVHS_PNR_GEN_ONLY)" != 1 && \
+		      "$(UVHS_PNR_INCR)" == auto && -z "$(UVHS_PNR_INCR_DCP_PATH)" && -n "$(UVHS_INCR_CACHE_DIR_PATH)" ]]; then \
+			$(UVHS_FLOW_ENV) python3 -B "$(UVHS_COMPILATION_DIR)/anchor_manager.py" auto-promote \
+				--cache-dir "$(UVHS_INCR_CACHE_DIR_PATH)" --pnr-dir hw.dat/Compile/PnR \
+				--design "$(CPU)" --platform "$(UVHS_PLATFORM_SLUG)" || echo "INFO: skipping incremental cache update"; \
+		fi'
 
 # The process that downloads the database must retain its runtime ownership.
 uvhs_write_bitstream:
@@ -272,6 +330,7 @@ uvhs_write_flash:
 	$(call uvhs_runtime_command,write_flash "$(abspath $(WORKLOAD))" 0x0 0x8000$(if $(strip $(UVHS_FLASH_INSTANCE)), "$(UVHS_FLASH_INSTANCE)",))
 
 uvhs_stage_bitstream:
+	$(uvhs_require_backend)
 	@test -n "$(FPGA_BIT_ARTIFACT_DIR)" && test "$(FPGA_BIT_ARTIFACT_DIR)" != "/" || { \
 		echo "ERROR: please set a safe FPGA_BIT_ARTIFACT_DIR=..." >&2; exit 2; \
 	}

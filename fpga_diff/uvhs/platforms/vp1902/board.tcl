@@ -55,3 +55,7 @@ proc uvhs::board::backend_setup {} {
 proc uvhs::board::ddr_import_args {} {
     return {}
 }
+
+proc uvhs::board::light_pnr_strategy {} {
+    return uv_high_fanout_explore
+}

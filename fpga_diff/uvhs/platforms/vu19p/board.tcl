@@ -49,3 +49,11 @@ proc uvhs::board::backend_setup {} {
 proc uvhs::board::ddr_import_args {} {
     return {-script_file {prePlace ./script/uvw_axi4_to_ddr4_pblock.tcl}}
 }
+
+proc uvhs::board::keep_fpgas {} {
+    return [uvhs::parse_keep_fpgas b0.f2 b0.f2]
+}
+
+proc uvhs::board::light_pnr_strategy {} {
+    return Performance_WLBlockPlacementFanoutOpt
+}
