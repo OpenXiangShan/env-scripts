@@ -48,6 +48,16 @@ UVHS_CPU_FREQ_HZ ?=
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
 UVHS_EXTRA_BLACKBOXES ?=
+UVHS_FRONTEND_MAX_THREADS ?= 4
+UVHS_FRONTEND_MAX_PROCESSES ?= 16
+UVHS_PNR_MAX_THREADS ?= 8
+UVHS_PNR_MAX_PROCESSES ?= 8
+UVHS_PNR_BIT_THREADS ?= 8
+UVHS_PNR_STRATEGY ?= auto
+UVHS_PNR_EXPLORE ?= 1
+UVHS_PNR_FPGAS ?=
+UVHS_PNR_DUMP_PRE_WR_BIT ?= 0
+UVHS_PNR_SKIP_UTIL ?= 0
 UVHS_PNR_GEN_ONLY ?= 0
 UVHS_BACKEND_SUCCESS_MARKER := $(if $(filter 1,$(UVHS_PNR_GEN_ONLY)),UVHS_PNR_GEN_SUCCESS,UVHS_BACKEND_SUCCESS)
 
@@ -104,6 +114,16 @@ UVHS_FLOW_ENV = \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
 	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
 	UVHS_EXTRA_BLACKBOXES="$(UVHS_EXTRA_BLACKBOXES)" \
+	UVHS_FRONTEND_MAX_THREADS="$(UVHS_FRONTEND_MAX_THREADS)" \
+	UVHS_FRONTEND_MAX_PROCESSES="$(UVHS_FRONTEND_MAX_PROCESSES)" \
+	UVHS_PNR_MAX_THREADS="$(UVHS_PNR_MAX_THREADS)" \
+	UVHS_PNR_MAX_PROCESSES="$(UVHS_PNR_MAX_PROCESSES)" \
+	UVHS_PNR_BIT_THREADS="$(UVHS_PNR_BIT_THREADS)" \
+	UVHS_PNR_STRATEGY="$(UVHS_PNR_STRATEGY)" \
+	UVHS_PNR_EXPLORE="$(UVHS_PNR_EXPLORE)" \
+	UVHS_PNR_FPGAS="$(UVHS_PNR_FPGAS)" \
+	UVHS_PNR_DUMP_PRE_WR_BIT="$(UVHS_PNR_DUMP_PRE_WR_BIT)" \
+	UVHS_PNR_SKIP_UTIL="$(UVHS_PNR_SKIP_UTIL)" \
 	UVHS_PNR_GEN_ONLY="$(UVHS_PNR_GEN_ONLY)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
@@ -137,6 +157,7 @@ uvhs_preflight: check_project_name
 			[[ -x "$$executable" ]] || { echo "ERROR: executable not found: $$executable" >&2; exit 1; }; \
 		done; \
 		for file in \
+			"$(UVHS_COMPILATION_DIR)/patch_pnr_knobs.py" \
 			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
 			"$(UVHS_PLATFORM_DIR)/board.tcl" \
 			"$(UVHS_PLATFORM_DIR)/assemble.tcl" \
@@ -218,7 +239,21 @@ uvhs_frontend: uvhs_project
 uvhs: uvhs_frontend
 	$(MAKE) uvhs_backend
 
+define uvhs_require_backend
+	@test "$(UVHS_PNR_GEN_ONLY)" != 1 || { \
+		echo "ERROR: $@ cannot run with UVHS_PNR_GEN_ONLY=1" >&2; exit 1; \
+	}
+	@test -f "$(UVHS_WORK_DIR)/backend_run.log" && \
+		grep -Fxq UVHS_BACKEND_SUCCESS "$(UVHS_WORK_DIR)/backend_run.log" || { \
+		echo "ERROR: $@ requires UVHS_BACKEND_SUCCESS in backend_run.log" >&2; exit 1; \
+	}
+endef
+
+ifneq ($(UVHS_PNR_GEN_ONLY),1)
 uvhs_bitstream: uvhs
+endif
+uvhs_bitstream:
+	$(uvhs_require_backend)
 
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
@@ -272,6 +307,7 @@ uvhs_write_flash:
 	$(call uvhs_runtime_command,write_flash "$(abspath $(WORKLOAD))" 0x0 0x8000$(if $(strip $(UVHS_FLASH_INSTANCE)), "$(UVHS_FLASH_INSTANCE)",))
 
 uvhs_stage_bitstream:
+	$(uvhs_require_backend)
 	@test -n "$(FPGA_BIT_ARTIFACT_DIR)" && test "$(FPGA_BIT_ARTIFACT_DIR)" != "/" || { \
 		echo "ERROR: please set a safe FPGA_BIT_ARTIFACT_DIR=..." >&2; exit 2; \
 	}

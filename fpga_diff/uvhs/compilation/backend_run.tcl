@@ -12,7 +12,13 @@ set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
 uvhs::source_platform board.tcl
 uvhs::source_platform partition.tcl
 
-set_parallel_option -max_threads 4 -max_processes 8 -label fpga
+set_parallel_option -max_threads [uvhs::env_int UVHS_PNR_MAX_THREADS 8 1 32] \
+    -max_processes [uvhs::env_int UVHS_PNR_MAX_PROCESSES 8 1 64] -label fpga
+uvhs::env_int UVHS_PNR_BIT_THREADS 8 0 32
+uvhs::env_bool UVHS_PNR_DUMP_PRE_WR_BIT 0
+uvhs::env_bool UVHS_PNR_SKIP_UTIL 0
+set pnr_gen_only [uvhs::env_bool UVHS_PNR_GEN_ONLY 0]
+set pnr_explore [uvhs::env_bool UVHS_PNR_EXPLORE 1]
 
 set_option time.auto_clock_config true
 set_option time.group_io_logic false
@@ -252,24 +258,30 @@ bind_system
 save_runtime_data
 
 set_option compile.resourceUsageLimit 100
-set_option compile.strategyNum 1
-set_option compile.strategy0 uv_placer_balance_slrs
+set pnr_strategy [string trim [uvhs::env_or_default UVHS_PNR_STRATEGY auto]]
+# RapidWright signoff expects Strategy_uv_placer_balance_slrs by default.
+if {$pnr_gen_only && $pnr_strategy eq "auto"} { set pnr_strategy balanced }
+uvhs::apply_pnr_strategy $pnr_strategy
 set_option compile.stage.preOpt \
     [uvhs::path vivado_pre_opt.tcl]
 
-compile_fpga -parallel_option fpga -genScriptOnly -explore
+set pnr_args [list -parallel_option fpga]
+set pnr_fpgas [regexp -all -inline {\S+} [uvhs::env_or_default UVHS_PNR_FPGAS ""]]
+if {[llength $pnr_fpgas]} { lappend pnr_args -fpga $pnr_fpgas }
+if {$pnr_explore} { lappend pnr_args -explore }
+compile_fpga {*}$pnr_args -genScriptOnly
 set shell_helper [uvhs::path shell_compat.sh]
 if {![file isfile $shell_helper]} {
     error "UVHS shell compatibility helper not found: $shell_helper"
 }
-exec bash $shell_helper patch-pnr hw.dat/Compile/PnR
-if {[uvhs::env_or_default UVHS_PNR_GEN_ONLY 0] eq "1"} {
+exec bash $shell_helper patch-pnr hw.dat/Compile/PnR >@stdout
+if {$pnr_gen_only} {
     save_checkpoint UV_INCR_SO_DB -stage
     puts "INFO: saved UV_INCR_SO_DB for external PnR / RapidWright reuse signoff"
     puts "UVHS_PNR_GEN_SUCCESS"
     exit
 }
-compile_fpga -parallel_option fpga -runOnly -explore
+compile_fpga {*}$pnr_args -runOnly
 
 report_path -max_path 100
 report_system_performance

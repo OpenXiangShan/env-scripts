@@ -22,6 +22,20 @@ namespace eval uvhs {
         return $default
     }
 
+    proc env_int {name default min max} {
+        set value [env_or_default $name $default]
+        if {![string is integer -strict $value] || $value < $min || $value > $max} {
+            error "$name must be an integer in $min..$max, got '$value'"
+        }
+        return $value
+    }
+
+    proc env_bool {name default} {
+        set value [env_or_default $name $default]
+        if {$value ni {0 1}} { error "$name must be 0 or 1, got '$value'" }
+        return $value
+    }
+
     proc platform_slug {{platform ""}} {
         if {$platform eq ""} {
             set platform [env_or_default UVHS_PLATFORM VU19P]
@@ -46,11 +60,7 @@ namespace eval uvhs {
     proc effective_config {} {
         set platform [string toupper [env_or_default UVHS_PLATFORM VU19P]]
         platform_slug $platform
-        set raw_no_diff [env_or_default NO_DIFF 0]
-        if {$raw_no_diff ni {0 1}} {
-            error "NO_DIFF must be 0 or 1, got '$raw_no_diff'"
-        }
-        set no_diff [expr {$raw_no_diff == 1}]
+        set no_diff [env_bool NO_DIFF 0]
         set hostif [string toupper [env_or_default DIFFTEST_HOSTIF XDMA]]
         if {$hostif ni {XDMA GBUS}} {
             error "unsupported DIFFTEST_HOSTIF: $hostif"
@@ -109,5 +119,72 @@ namespace eval uvhs {
             }
         }
         return $cells
+    }
+
+    proc resolve_pnr_strategy {name} {
+        switch -- $name {
+            "" - balanced { return uv_placer_balance_slrs }
+            light { return [board::light_pnr_strategy] }
+            default { return $name }
+        }
+    }
+
+    proc parse_phys_resource_usage {rpt_path} {
+        set usage {}
+        if {![file isfile $rpt_path]} { return $usage }
+        set fp [open $rpt_path r]
+        set slot ""
+        while {[gets $fp line] >= 0} {
+            if {[regexp -nocase {^#\s*Partition:.*Fpga:\s*(b\d+)[/.]?(f\d+)} $line -> b f]} {
+                set slot [string tolower "$b.$f"]
+                set headers {}
+            } elseif {$slot ne "" && [regexp {^\s*REG\s+LUT\s+} $line]} {
+                set headers [regexp -all -inline {\S+} $line]
+            } elseif {$slot ne "" && [llength $headers] && [regexp {^\s*Used\s+} $line]} {
+                # Each match includes the whole token and its numeric capture.
+                set pcts [regexp -all -inline {\(([0-9]+(?:\.[0-9]+)?)%\)} $line]
+                if {[llength $pcts] == 2 * [llength $headers]} {
+                    foreach key $headers {_ pct} $pcts {
+                        scan $pct %f value
+                        dict set usage $slot $key $value
+                    }
+                }
+                set slot ""
+            }
+        }
+        close $fp
+        return $usage
+    }
+
+    proc apply_pnr_strategy {req} {
+        if {$req eq "auto"} {
+            set limits {LUT 25.0 REG 25.0 BRAM 35.0 URAM 35.0 LUT6 15.0}
+            set usage [parse_phys_resource_usage hw.dat/Compile/Partition/phys_resource.rpt]
+            set targets [board::keep_fpgas]
+            set light {}
+            foreach slot $targets {
+                set eligible 1
+                dict for {key limit} $limits {
+                    if {![dict exists $usage $slot $key] || [dict get $usage $slot $key] >= $limit} {
+                        set eligible 0
+                        break
+                    }
+                }
+                if {$eligible} { lappend light $slot }
+            }
+            puts "INFO: UVHS auto strategy: light slots={$light}, targets={$targets}"
+            # Missing or incomplete slots inherit balanced. Only use a global
+            # light strategy when every target has a complete, low-usage row.
+            if {[llength $light] && [llength $light] < [llength $targets]} {
+                set_strategy -strategy [list [resolve_pnr_strategy balanced]]
+                foreach slot $light {
+                    set_strategy -strategy [list [resolve_pnr_strategy light]] -fpga [list $slot]
+                }
+                return
+            }
+            set req [expr {[llength $light] ? "light" : "balanced"}]
+        }
+        set_option compile.strategyNum 1
+        set_option compile.strategy0 [resolve_pnr_strategy $req]
     }
 }

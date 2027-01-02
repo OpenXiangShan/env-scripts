@@ -69,6 +69,24 @@ make uvhs UVHS_PLATFORM=VP1902 CPU=<design> CORE_DIR=/path/to/release/build \
 frontend and backend in order, generates the per-FPGA bitstreams, and commits
 the runtime database.
 
+### Compile and PnR defaults
+
+The scoped `preOpt` constraints always run. For the vendor thread and strategy
+settings, use `UVHS_PNR_MAX_THREADS=4 UVHS_PNR_BIT_THREADS=0 UVHS_PNR_STRATEGY=balanced`.
+
+| Make variable | Default | Effect |
+| --- | --- | --- |
+| `UVHS_FRONTEND_MAX_THREADS` / `UVHS_FRONTEND_MAX_PROCESSES` | `4` / `16` | Frontend only (1–32 threads, 1–64 processes); runtime stays at 16 threads. |
+| `UVHS_PNR_MAX_THREADS` / `UVHS_PNR_MAX_PROCESSES` | `8` / `8` | PnR limits (1–32 threads, 1–64 processes). |
+| `UVHS_PNR_BIT_THREADS` | `8` | Temporarily raise threads for image writing only; 0 keeps the vendor cap of 2. |
+| `UVHS_PNR_STRATEGY` | `auto` | Select `light` per slot only below 25% LUT/REG, 35% BRAM/URAM and 15% LUT6 in `phys_resource.rpt`. Missing data uses `balanced`. Also accepts either alias or a vendor strategy name. |
+| `UVHS_PNR_EXPLORE` / `UVHS_PNR_FPGAS` | `1` / all | Enable exploration; optionally restrict PnR to space-separated slots such as `b0.f2`. |
+| `UVHS_PNR_DUMP_PRE_WR_BIT` / `UVHS_PNR_SKIP_UTIL` | `0` / `0` | Request a final checkpoint and route report, or skip the final packthru utilization report. |
+
+Use `make uvhs ... UVHS_PNR_GEN_ONLY=1` for RapidWright script generation
+(`auto` keeps the balanced signoff directory). Bitstream targets require a
+committed runtime database and `UVHS_BACKEND_SUCCESS` in `backend_run.log`.
+
 `uvhs_project` performs these steps:
 
 1. On VU19P, copies the vendor board template into an isolated work directory.

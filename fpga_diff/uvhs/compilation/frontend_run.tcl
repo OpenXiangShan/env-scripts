@@ -84,7 +84,8 @@ set uvhs_hostif [dict get $uvhs_cfg hostif]
 set uvhs_use_gbus_host [dict get $uvhs_cfg use_gbus_host]
 uvhs::source_platform board.tcl
 
-set_parallel_option -max_threads 4 -max_processes 16 -label frontend
+set_parallel_option -max_threads [uvhs::env_int UVHS_FRONTEND_MAX_THREADS 4 1 32] \
+    -max_processes [uvhs::env_int UVHS_FRONTEND_MAX_PROCESSES 16 1 64] -label frontend
 set_parallel_option -max_threads 16 -label runtime
 if {$uvhs_use_gbus_host || $uvhs_platform eq "VP1902"} {
     # Protected-IP and VP1902 liberty-gen worker makefiles use bash-only redirection

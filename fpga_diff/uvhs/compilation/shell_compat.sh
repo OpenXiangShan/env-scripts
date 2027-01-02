@@ -161,6 +161,20 @@ wait_for_module_makefile() {
   exit 1
 }
 
+apply_pnr_knobs() {
+  local pnr_dir=$1 script_dir=$2
+  local max_threads=${UVHS_PNR_MAX_THREADS:-8}
+  local bit_threads=${UVHS_PNR_BIT_THREADS:-8}
+  local args=()
+  [[ $max_threads == 0 ]] || args+=(--max-threads "$max_threads")
+  [[ $bit_threads == 0 ]] || args+=(--bit-threads "$bit_threads")
+  [[ ${UVHS_PNR_DUMP_PRE_WR_BIT:-0} == 1 ]] && args+=(--dump-pre-wr-bit)
+  [[ ${UVHS_PNR_SKIP_UTIL:-0} == 1 ]] && args+=(--skip-util)
+  if (( ${#args[@]} )); then
+    python3 -B "$script_dir/patch_pnr_knobs.py" --pnr-dir "$pnr_dir" "${args[@]}"
+  fi
+}
+
 patch_pnr_scripts() {
   local pnr_dir=$1
   local helper
@@ -206,6 +220,7 @@ patch_pnr_scripts() {
     exit 1
   }
   echo "INFO: selected Bash in $wrapper_count wrappers and $makefile_count PnR Makefiles; patched $worker_count signoff workers"
+  apply_pnr_knobs "$pnr_dir" "${helper%/*}"
 }
 
 run_make_compat() {
